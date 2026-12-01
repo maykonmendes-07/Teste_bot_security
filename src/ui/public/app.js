@@ -40,6 +40,7 @@
   const summaryCardsEl = document.getElementById('summaryCards');
   const reportCtaEl = document.getElementById('reportCta');
   const openReportLinkEl = document.getElementById('openReportLink');
+  const openReportPdfLinkEl = document.getElementById('openReportPdfLink');
   const reportsEmptyEl = document.getElementById('reportsEmpty');
   const reportsTableWrapEl = document.getElementById('reportsTableWrap');
   const reportsTableBodyEl = document.getElementById('reportsTableBody');
@@ -379,13 +380,21 @@
         tdTotal.textContent = String(item.summary?.total ?? 0);
 
         const tdAction = document.createElement('td');
+        tdAction.className = 'actions-cell';
         const link = document.createElement('a');
         link.href = item.reportUrl;
         link.target = '_blank';
         link.rel = 'noopener';
         link.className = 'btn btn-small';
         link.textContent = 'Abrir HTML';
-        tdAction.append(link);
+
+        const pdfLink = document.createElement('a');
+        pdfLink.href = String(item.reportUrl || '').replace(/report\.html$/i, 'report.pdf');
+        pdfLink.download = `relatorio-${item.systemId || 'sistema'}-${item.runId || 'latest'}.pdf`;
+        pdfLink.className = 'btn btn-small';
+        pdfLink.textContent = 'PDF';
+
+        tdAction.append(link, pdfLink);
 
         tr.append(tdSys, tdStatus, tdTotal, tdAction);
         reportsTableBodyEl.append(tr);
@@ -444,6 +453,9 @@
 
     if (reportUrl) {
       openReportLinkEl.href = reportUrl;
+      if (openReportPdfLinkEl) {
+        openReportPdfLinkEl.href = reportUrl.replace(/report\.html$/i, 'report.pdf');
+      }
       reportCtaEl.hidden = false;
     }
   }
@@ -532,6 +544,144 @@
     }
   });
 
+  function initMatrixRain() {
+    const canvas = document.getElementById('matrixCanvas');
+    const toggleBtn = document.getElementById('toggleMatrixBtn');
+    if (!canvas || !canvas.getContext) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const chars = '01アイウエオカキクケコサシスセソタチツテト0123456789ABCDEF<>/{}[]#$%*';
+    const fontSize = 15;
+    const INTERVAL_MS = 45;
+    const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    let columns = 0;
+    let drops = [];
+    let rafId = 0;
+    let lastDraw = 0;
+    let userPaused = reduceQuery.matches;
+
+    const resize = () => {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      columns = Math.max(1, Math.floor(canvas.width / fontSize));
+      drops = Array.from({ length: columns }, () => Math.floor(Math.random() * (canvas.height / fontSize)));
+    };
+
+    const drawStep = (isStaticFrame = false) => {
+      ctx.fillStyle = isStaticFrame ? 'rgba(2, 10, 6, 0.92)' : 'rgba(2, 10, 6, 0.08)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.font = `${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+
+      for (let i = 0; i < drops.length; i++) {
+        const ch = chars[Math.floor(Math.random() * chars.length)];
+        const x = i * fontSize;
+        const y = drops[i] * fontSize;
+
+        ctx.fillStyle = Math.random() > 0.94 ? '#bbf7d0' : '#00ff66';
+        ctx.fillText(ch, x, y);
+
+        if (!isStaticFrame) {
+          if (y > canvas.height && Math.random() > 0.975) {
+            drops[i] = 0;
+          } else {
+            drops[i]++;
+          }
+        }
+      }
+    };
+
+
+    const updateButtonLabel = (running) => {
+      if (toggleBtn) {
+        toggleBtn.textContent = running ? 'Pausar fundo' : 'Ativar fundo';
+      }
+    };
+
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const loop = (now) => {
+      if (userPaused || reduceQuery.matches || document.hidden) {
+        rafId = 0;
+        return;
+      }
+      if (now - lastDraw >= INTERVAL_MS) {
+        drawStep(false);
+        lastDraw = now;
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const syncMotionState = () => {
+      const shouldRun = !userPaused && !reduceQuery.matches && !document.hidden;
+      updateButtonLabel(!userPaused && !reduceQuery.matches);
+      if (shouldRun) {
+        if (!rafId) rafId = requestAnimationFrame(loop);
+      } else {
+        stopLoop();
+        if (reduceQuery.matches) {
+          drawStep(true);
+        }
+      }
+    };
+
+    resize();
+    if (reduceQuery.matches) {
+      drawStep(true);
+      updateButtonLabel(false);
+    } else {
+      syncMotionState();
+    }
+
+    window.addEventListener('resize', () => {
+      resize();
+      if (reduceQuery.matches || userPaused) {
+        drawStep(true);
+      }
+    });
+    document.addEventListener('visibilitychange', syncMotionState);
+    reduceQuery.addEventListener('change', syncMotionState);
+
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        if (reduceQuery.matches) {
+          // Allow explicit user opt-in even when system prefers reduced motion
+          userPaused = !userPaused;
+          if (!userPaused) {
+            updateButtonLabel(true);
+            if (!rafId) {
+              const manualLoop = (now) => {
+                if (userPaused || document.hidden) {
+                  rafId = 0;
+                  return;
+                }
+                if (now - lastDraw >= INTERVAL_MS) {
+                  drawStep(false);
+                  lastDraw = now;
+                }
+                rafId = requestAnimationFrame(manualLoop);
+              };
+              rafId = requestAnimationFrame(manualLoop);
+            }
+          } else {
+            stopLoop();
+            updateButtonLabel(false);
+          }
+          return;
+        }
+        userPaused = !userPaused;
+        syncMotionState();
+      });
+    }
+  }
+
+  initMatrixRain();
   loadConfigs();
   loadReports();
 })();

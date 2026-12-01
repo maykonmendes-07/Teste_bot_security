@@ -217,6 +217,11 @@ test('htmlReporter e markdownReporter: exibem título simples, subtítulo técni
   assert.equal(html.includes('class="tech-box"'), true);
   assert.equal(html.includes('Header &lt;script&gt; ausente na resposta.'), true);
   assert.equal(html.includes('Header <script> ausente na resposta.'), false);
+  assert.equal(html.includes('id="exportPdfBtn"'), true);
+  assert.equal(html.includes('function exportPdf()'), true);
+  assert.equal(html.includes('@media print'), true);
+  assert.equal(html.includes('background: #ffffff !important;'), true);
+  assert.equal(html.includes('.diff-BASELINE { background: #e0f2fe !important; color: #075985 !important; }'), true);
 
   const md = generateMarkdownReport(report);
   assert.equal(md.includes('**Como um invasor poderia aproveitar:**'), true);

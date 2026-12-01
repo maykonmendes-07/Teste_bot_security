@@ -40,6 +40,84 @@ const DIFF_LABEL_PT: Record<string, string> = {
   PERSISTENT: 'Continua aberta',
 };
 
+export const REPORT_PRINT_LIGHT_CSS = `
+@page { size: A4; margin: 12mm; }
+@media print {
+  :root {
+    --bg: #ffffff !important;
+    --card: #ffffff !important;
+    --border: #cbd5e1 !important;
+    --text: #0f172a !important;
+    --muted: #334155 !important;
+    --crit: #b91c1c !important;
+    --high: #c2410c !important;
+    --med: #a16207 !important;
+    --low: #0369a1 !important;
+    --info: #334155 !important;
+    --ok: #15803d !important;
+  }
+  * {
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+  html, body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+  }
+  .filters, .btn-export-pdf, .legacy-pdf-bar { display: none !important; }
+  header, .panel, .stat-card, .finding-card {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+  }
+  header, .stat-card, .finding-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .meta, .stat-label, .finding-tech-subtitle, .finding-cat, th {
+    color: #334155 !important;
+  }
+  .finding-title, h1, h2, td, .finding-body, .finding-body p, .finding-body li {
+    color: #0f172a !important;
+  }
+  .stat-value { color: #0f172a !important; }
+  .impact-box {
+    background: #fffbeb !important;
+    color: #78350f !important;
+    border-left-color: #d97706 !important;
+  }
+  .tech-box, .tech-box-title {
+    background: #f8fafc !important;
+    color: #1e293b !important;
+    border-color: #cbd5e1 !important;
+  }
+  pre, code {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+  .thumb {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+  }
+  .bot-badge { background: #e2e8f0 !important; color: #0f172a !important; }
+  .diff-NEW { background: #fee2e2 !important; color: #991b1b !important; }
+  .diff-PERSISTENT { background: #e2e8f0 !important; color: #334155 !important; }
+  .diff-BASELINE { background: #e0f2fe !important; color: #075985 !important; }
+  .sev-badge-CRITICAL { background: #fee2e2 !important; color: #991b1b !important; }
+  .sev-badge-HIGH { background: #ffedd5 !important; color: #9a3412 !important; }
+  .sev-badge-MEDIUM { background: #fef9c3 !important; color: #854d0e !important; }
+  .sev-badge-LOW { background: #e0f2fe !important; color: #075985 !important; }
+  .sev-badge-INFO { background: #f1f5f9 !important; color: #334155 !important; }
+  .status-ok { background: #dcfce7 !important; color: #166534 !important; border-color: #16a34a !important; }
+  .status-warn { background: #fef9c3 !important; color: #854d0e !important; border-color: #ca8a04 !important; }
+  .status-fail { background: #fee2e2 !important; color: #991b1b !important; border-color: #dc2626 !important; }
+}
+`;
+
 function renderFindingCard(f: Finding): string {
   const diffKey = f.diffStatus || 'BASELINE';
   const botLabel = BOT_LABEL_PT[f.bot] || f.bot;
@@ -202,6 +280,12 @@ export function generateHtmlReport(report: RunReport): string {
     h1 { margin: 0 0 6px; font-size: 1.45rem; }
     h2 { margin: 0 0 12px; font-size: 1.15rem; }
     .meta { color: var(--muted); font-size: 0.9rem; }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
     .status-pill {
       padding: 8px 16px;
       border-radius: 999px;
@@ -209,6 +293,18 @@ export function generateHtmlReport(report: RunReport): string {
       font-size: 0.95rem;
       letter-spacing: 0.04em;
     }
+    .btn-export-pdf {
+      background: #2563eb;
+      color: #ffffff;
+      border: 1px solid #3b82f6;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .btn-export-pdf:hover { background: #1d4ed8; }
+    .btn-export-pdf:disabled { opacity: 0.65; cursor: wait; }
     .status-ok { background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid #22c55e; }
     .status-warn { background: rgba(234, 179, 8, 0.2); color: #facc15; border: 1px solid #eab308; }
     .status-fail { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
@@ -361,6 +457,7 @@ export function generateHtmlReport(report: RunReport): string {
       object-fit: contain;
       background: #020617;
     }
+    ${REPORT_PRINT_LIGHT_CSS}
   </style>
 </head>
 <body>
@@ -374,7 +471,10 @@ export function generateHtmlReport(report: RunReport): string {
           Execução: ${escapeHtml(report.startedAt)} | Duração total: ${escapeHtml(report.durationMs)} ms
         </div>
       </div>
-      <div class="status-pill ${statusClass}">${escapeHtml(report.summary.overallStatus)}</div>
+      <div class="header-actions">
+        <div class="status-pill ${statusClass}">${escapeHtml(report.summary.overallStatus)}</div>
+        <button type="button" id="exportPdfBtn" class="btn-export-pdf" onclick="exportPdf()">Exportar PDF</button>
+      </div>
     </header>
 
     <div class="grid">
@@ -469,6 +569,74 @@ export function generateHtmlReport(report: RunReport): string {
     sevEl.addEventListener('change', applyFilters);
     botEl.addEventListener('change', applyFilters);
     diffEl.addEventListener('change', applyFilters);
+
+    (function initFromQuery() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('sev')) sevEl.value = params.get('sev');
+      if (params.get('bot')) botEl.value = params.get('bot');
+      if (params.get('diff')) diffEl.value = params.get('diff');
+      applyFilters();
+      if (params.get('expand') === '1') {
+        document.querySelectorAll('.finding-card').forEach((card) => {
+          if (card.style.display !== 'none') card.open = true;
+        });
+      }
+    })();
+
+    function printViaBrowser() {
+      const cards = Array.from(document.querySelectorAll('.finding-card'));
+      const prevOpen = cards.map((c) => c.open);
+      cards.forEach((c) => {
+        if (c.style.display !== 'none') c.open = true;
+      });
+      const restore = () => {
+        cards.forEach((c, i) => { c.open = prevOpen[i]; });
+        window.removeEventListener('afterprint', restore);
+      };
+      window.addEventListener('afterprint', restore);
+      window.print();
+    }
+
+    async function exportPdf() {
+      const btn = document.getElementById('exportPdfBtn');
+      const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+      if (!isHttp) {
+        printViaBrowser();
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Gerando PDF...';
+      }
+
+      try {
+        const qs = new URLSearchParams({
+          sev: sevEl.value,
+          bot: botEl.value,
+          diff: diffEl.value,
+        });
+        const pdfUrl = window.location.pathname.replace(/report\.html$/i, 'report.pdf') + '?' + qs.toString();
+        const res = await fetch(pdfUrl);
+        if (!res.ok) throw new Error('Falha ao gerar PDF no servidor.');
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objectUrl;
+        a.download = 'relatorio-${escapeHtml(report.systemId)}-${escapeHtml(report.runId)}.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+      } catch {
+        printViaBrowser();
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Exportar PDF';
+        }
+      }
+    }
   </script>
 </body>
 </html>

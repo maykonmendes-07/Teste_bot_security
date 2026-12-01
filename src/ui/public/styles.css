@@ -4,12 +4,12 @@
   --brand-text-light: #ffffff;
   --brand-text-dark: #0f172a;
 
-  --bg-light: #f1f5f9;
-  --bg-dark: #0f172a;
-  --card-light: #ffffff;
-  --card-dark: #1e293b;
-  --border-light: #cbd5e1;
-  --border-dark: #334155;
+  --bg-light: #04130a;
+  --bg-dark: #020a06;
+  --card-light: rgba(255, 255, 255, 0.92);
+  --card-dark: rgba(15, 23, 42, 0.86);
+  --border-light: rgba(34, 197, 94, 0.35);
+  --border-dark: rgba(34, 197, 94, 0.28);
   --text-light: #0f172a;
   --text-dark: #e2e8f0;
   --muted-light: #475569;
@@ -73,7 +73,19 @@ body {
   padding: 20px;
 }
 
+.matrix-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  background: #020a06;
+}
+
 .app-shell {
+  position: relative;
+  z-index: 1;
   max-width: 1280px;
   margin: 0 auto;
 }
@@ -82,6 +94,7 @@ body {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
+  backdrop-filter: blur(6px);
   padding: 18px 22px;
   display: flex;
   justify-content: space-between;
@@ -125,6 +138,7 @@ h2 { margin: 0 0 12px; font-size: 1.1rem; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
+  backdrop-filter: blur(6px);
   padding: 18px 20px;
 }
 
@@ -307,8 +321,9 @@ select {
 .btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .btn-primary { background: var(--brand); color: var(--brand-text); }
 .btn-secondary { background: transparent; color: var(--text); border-color: var(--border); }
-.btn-success { background: #16a34a; color: #ffffff; width: 100%; }
+.btn-success { background: #16a34a; color: #ffffff; }
 .btn-small { padding: 5px 10px; font-size: 0.82rem; background: transparent; color: var(--text); border-color: var(--border); }
+.actions-cell { display: flex; gap: 6px; flex-wrap: wrap; }
 
 .status-pill {
   padding: 4px 10px;
@@ -341,7 +356,14 @@ select {
 }
 .mini-label { display: block; font-size: 0.72rem; color: var(--muted); text-transform: uppercase; }
 
-.report-cta { margin-bottom: 12px; }
+.report-cta {
+  margin-bottom: 12px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.report-cta[hidden] { display: none; }
+.report-cta .btn { flex: 1; min-width: 170px; }
 
 .log-output {
   color-scheme: dark;

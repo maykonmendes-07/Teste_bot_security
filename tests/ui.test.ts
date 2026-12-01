@@ -54,6 +54,8 @@ test('ui server: serve interface, favicon, pattern /v válido, configs/relatóri
     const homeHtml = await homeRes.text();
     assert.equal(homeHtml.includes('<meta name="color-scheme" content="light dark"'), true);
     assert.equal(homeHtml.includes('<link rel="icon"'), true);
+    assert.equal(homeHtml.includes('id="matrixCanvas"'), true);
+    assert.equal(homeHtml.includes('id="openReportPdfLink"'), true);
 
     const patternMatch = homeHtml.match(/id="systemId"[^>]*pattern="([^"]+)"/);
     assert.ok(patternMatch, 'Campo systemId deve possuir atributo pattern');
@@ -151,6 +153,26 @@ test('ui server: aceita bot stress e normaliza URL colada em allowedHosts', asyn
     assert.equal(savedYaml.includes('${PORTAL_HOMOLOG_ADMIN_USER}'), true);
     assert.equal(savedYaml.includes('alice@empresa.com'), false);
     assert.equal(savedYaml.includes('superSecretPassword'), false);
+
+    // Verify on-demand PDF export endpoint
+    const pdfReportDir = path.join(tmpDir, 'reports', 'pdf-test', 'run-1');
+    fs.mkdirSync(pdfReportDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pdfReportDir, 'report.html'),
+      '<!DOCTYPE html><html><body><h1>Relatório Teste PDF</h1></body></html>',
+      'utf-8',
+    );
+    const legacyHtmlRes = await fetch(`${baseUrl}/reports/pdf-test/run-1/report.html`);
+    assert.equal(legacyHtmlRes.status, 200);
+    const legacyHtml = await legacyHtmlRes.text();
+    assert.equal(legacyHtml.includes('id="exportPdfBtn"'), true);
+
+    const pdfRes = await fetch(`${baseUrl}/reports/pdf-test/run-1/report.pdf`);
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+    assert.match(pdfRes.headers.get('content-disposition') || '', /attachment; filename="relatorio-pdf-test-run-1\.pdf"/);
+    const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+    assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

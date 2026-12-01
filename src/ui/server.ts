@@ -4,9 +4,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
+import { chromium } from 'playwright';
 import { z } from 'zod';
 import { assertAllowedTarget } from '../core/guardrail.js';
 import { runSuite } from '../core/orchestrator.js';
+import { REPORT_PRINT_LIGHT_CSS } from '../reporting/htmlReporter.js';
 import type { BotName, RunReport, RunSummary, TargetConfig } from '../types.js';
 
 const SYSTEM_ID_REGEX = /^[a-z0-9][a-z0-9_-]{0,49}$/;
@@ -717,8 +719,77 @@ export function createUiServer(options?: UiServerOptions): http.Server {
           .map((s) => decodeURIComponent(s));
 
         if (relSegments.some((s) => s === '.' || s === '..')) {
-          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.writeHead(403, { ...DEFAULT_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Acesso negado.');
+          return;
+        }
+
+        // On-demand PDF export via Playwright
+        if (relSegments.length === 3 && relSegments[2].toLowerCase() === 'report.pdf') {
+          const [sysSeg, runSeg] = relSegments;
+          const htmlPath = resolveSafeSubpath(reportsDir, sysSeg, runSeg, 'report.html');
+          if (!fs.existsSync(htmlPath)) {
+            res.writeHead(404, { ...DEFAULT_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Relatório HTML não encontrado para exportar PDF.');
+            return;
+          }
+
+          const localPort = req.socket.localPort || Number(process.env.UI_PORT || 4180);
+          const allowedFilterVals = new Set([
+            'ALL',
+            'CRITICAL',
+            'HIGH',
+            'MEDIUM',
+            'LOW',
+            'INFO',
+            'smoke',
+            'chaos',
+            'security',
+            'stress',
+            'zap',
+            'NEW',
+            'PERSISTENT',
+            'BASELINE',
+          ]);
+          const pdfQs = new URLSearchParams({ expand: '1' });
+          for (const key of ['sev', 'bot', 'diff'] as const) {
+            const v = reqUrl.searchParams.get(key);
+            if (v && allowedFilterVals.has(v)) pdfQs.set(key, v);
+          }
+
+          const targetHtmlUrl = `http://127.0.0.1:${localPort}/reports/${encodeURIComponent(
+            sysSeg,
+          )}/${encodeURIComponent(runSeg)}/report.html?${pdfQs.toString()}`;
+
+          const pdfBrowser = await chromium.launch({ headless: true });
+          try {
+            const pdfPage = await pdfBrowser.newPage();
+            await pdfPage.goto(targetHtmlUrl, { waitUntil: 'networkidle', timeout: 15000 });
+            await pdfPage.addStyleTag({ content: REPORT_PRINT_LIGHT_CSS });
+            await pdfPage.evaluate(() => {
+              document.querySelectorAll('.finding-card').forEach((card) => {
+                if ((card as HTMLElement).style.display !== 'none') {
+                  (card as HTMLDetailsElement).open = true;
+                }
+              });
+            });
+            await pdfPage.emulateMedia({ media: 'print' });
+            const pdfBuffer = await pdfPage.pdf({
+              format: 'A4',
+              printBackground: true,
+              margin: { top: '12mm', right: '12mm', bottom: '12mm', left: '12mm' },
+            });
+            const safeSys = sysSeg.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const safeRun = runSeg.replace(/[^a-zA-Z0-9_-]/g, '_');
+            res.writeHead(200, {
+              ...DEFAULT_SECURITY_HEADERS,
+              'Content-Type': 'application/pdf',
+              'Content-Disposition': `attachment; filename="relatorio-${safeSys}-${safeRun}.pdf"`,
+            });
+            res.end(pdfBuffer);
+          } finally {
+            await pdfBrowser.close().catch(() => undefined);
+          }
           return;
         }
 
@@ -727,6 +798,64 @@ export function createUiServer(options?: UiServerOptions): http.Server {
         if (!allowedExts.has(path.extname(targetPath).toLowerCase()) || !fs.existsSync(targetPath)) {
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Arquivo não encontrado.');
+          return;
+        }
+
+        const ext = path.extname(targetPath).toLowerCase();
+        if (ext === '.html') {
+          let html = fs.readFileSync(targetPath, 'utf-8');
+          if (!html.includes('id="exportPdfBtn"')) {
+            const pdfWidget = `
+<style>
+  .legacy-pdf-bar { position: fixed; top: 16px; right: 16px; z-index: 9999; }
+  .legacy-pdf-btn { background: #2563eb; color: #fff; border: 1px solid #3b82f6; border-radius: 8px; padding: 9px 15px; font-weight: 600; cursor: pointer; font-family: inherit; box-shadow: 0 4px 12px rgba(0,0,0,0.35); }
+  .legacy-pdf-btn:hover { background: #1d4ed8; }
+  .legacy-pdf-btn:disabled { opacity: 0.65; cursor: wait; }
+  ${REPORT_PRINT_LIGHT_CSS}
+</style>
+<div class="legacy-pdf-bar">
+  <button type="button" id="exportPdfBtn" class="legacy-pdf-btn" onclick="exportLegacyPdf()">Exportar PDF</button>
+</div>
+<script>
+  (function() {
+    var p = new URLSearchParams(window.location.search);
+    if (p.get('expand') === '1') {
+      document.querySelectorAll('.finding-card').forEach(function(c) { c.open = true; });
+    }
+  })();
+  async function exportLegacyPdf() {
+    var btn = document.getElementById('exportPdfBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Gerando PDF...'; }
+    try {
+      var pdfUrl = window.location.pathname.replace(/report\\.html$/i, 'report.pdf');
+      var res = await fetch(pdfUrl);
+      if (!res.ok) throw new Error('PDF error');
+      var blob = await res.blob();
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'relatorio.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function() { URL.revokeObjectURL(url); }, 10000);
+    } catch (e) {
+      document.querySelectorAll('.finding-card').forEach(function(c) { c.open = true; });
+      window.print();
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Exportar PDF'; }
+    }
+  }
+</script>`;
+            html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${pdfWidget}\n</body>`) : `${html}\n${pdfWidget}`;
+          }
+          res.writeHead(200, {
+            ...DEFAULT_SECURITY_HEADERS,
+            'Content-Security-Policy': REPORT_CSP_HEADER,
+            'Content-Type': contentTypeForExtension(targetPath),
+            'Cache-Control': 'no-store',
+          });
+          res.end(html, 'utf-8');
           return;
         }
 
