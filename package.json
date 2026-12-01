@@ -1,0 +1,26 @@
+{
+  "name": "qa-sec-bot-suite",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Suite modular de bots para testes funcionais (Smoke), exploratórios (Caos) e de segurança defensiva (AppSec) em ambientes de homologação.",
+  "scripts": {
+    "scan": "tsx src/cli.ts",
+    "demo:server": "tsx demo/server.ts",
+    "demo:run": "tsx scripts/run-demo.ts",
+    "ui": "tsx src/ui/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/core.test.ts tests/ui.test.ts"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "js-yaml": "^4.1.0",
+    "playwright": "^1.51.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

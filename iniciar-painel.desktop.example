@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Painel QA e Segurança (Homologação)
+Comment=Abre o painel visual local para executar os bots de QA e Segurança
+Exec=/bin/bash -lc 'cd "/CAMINHO/PARA/bot-de-teste" && ./iniciar-painel.sh'
+Terminal=true
+Categories=Development;Utility;

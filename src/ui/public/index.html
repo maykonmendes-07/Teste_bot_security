@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Painel QA & Segurança — Homologação</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Cpath d='M32 14l16 7v11c0 10.5-6.8 18.6-16 22-9.2-3.4-16-11.5-16-22V21l16-7z' fill='%23ffffff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <h1>Painel de Testes com Bot — Segurança e Funcionalidade</h1>
+        <p class="subtitle">
+          Preencha os dados do sistema em homologação e clique em <strong>Executar Testes Agora</strong>.
+        </p>
+      </div>
+      <div class="topbar-actions">
+        <label for="savedConfigs" class="inline-label">Carregar sistema salvo:</label>
+        <select id="savedConfigs" aria-label="Carregar configuração salva">
+          <option value="">-- Novo sistema --</option>
+        </select>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" hidden role="status" aria-live="polite"></div>
+
+    <main class="layout-grid">
+      <section class="panel" aria-labelledby="form-heading">
+        <h2 id="form-heading">Configuração do Teste</h2>
+
+        <form id="scanForm" novalidate>
+          <fieldset class="group">
+            <legend>1. Dados do Sistema</legend>
+
+            <div class="field">
+              <label for="systemName">Nome do Sistema</label>
+              <span id="systemName-hint" class="hint">Ex.: Portal de Pedidos (Homologação)</span>
+              <input type="text" id="systemName" name="systemName" required aria-describedby="systemName-hint"
+                data-error="systemName-error" placeholder="Ex.: Portal Interno Homolog" />
+              <div id="systemName-error" class="error-msg">
+                <span role="img" aria-label="Erro">❌</span> Informe o nome do sistema para identificar os relatórios.
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="systemId">Identificador (pasta do relatório)</label>
+              <span id="systemId-hint" class="hint">Apenas letras minúsculas, números, hífen ou underline (ex.:
+                portal-pedidos)</span>
+              <input type="text" id="systemId" name="systemId" required pattern="[a-z0-9][a-z0-9_\-]{0,49}"
+                aria-describedby="systemId-hint" data-error="systemId-error" placeholder="portal-pedidos" />
+              <div id="systemId-error" class="error-msg">
+                <span role="img" aria-label="Erro">❌</span> Use apenas letras minúsculas, números, "-" ou "_" começando
+                por letra ou número.
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="baseUrl">URL de Homologação</label>
+              <span id="baseUrl-hint" class="hint">Cole o endereço completo (ex.:
+                https://app.homolog.empresa.local)</span>
+              <input type="url" id="baseUrl" name="baseUrl" required aria-describedby="baseUrl-hint"
+                data-error="baseUrl-error" placeholder="http://127.0.0.1:4173" />
+              <div id="baseUrl-error" class="error-msg">
+                <span role="img" aria-label="Erro">❌</span> Informe uma URL válida começando com http:// ou https://.
+              </div>
+              <div id="prodWarning" class="warn-box" hidden>
+                Atenção: este endereço parece ser de produção. Os bots devem rodar apenas em homologação ou localhost.
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="allowedHosts">Domínios Permitidos (Trava de Segurança)</label>
+              <span id="allowedHosts-hint" class="hint">Um domínio por linha. Preenchido automaticamente pela URL
+                acima.</span>
+              <textarea id="allowedHosts" name="allowedHosts" rows="2" required aria-describedby="allowedHosts-hint"
+                data-error="allowedHosts-error" placeholder="app.homolog.empresa.local"></textarea>
+              <div id="allowedHosts-error" class="error-msg">
+                <span role="img" aria-label="Erro">❌</span> Informe pelo menos um domínio permitido (nunca use *
+                isolado).
+              </div>
+            </div>
+
+            <div class="two-cols">
+              <div class="field">
+                <label for="routes">Telas iniciais (1 por linha)</label>
+                <span id="routes-hint" class="hint">O bot descobre outros links internos automaticamente</span>
+                <textarea id="routes" name="routes" rows="3" aria-describedby="routes-hint">/</textarea>
+              </div>
+              <div class="field">
+                <label for="excludeRoutes">Telas ignoradas (1 por linha)</label>
+                <span id="excludeRoutes-hint" class="hint">Ex.: sair, logout, exclusões críticas</span>
+                <textarea id="excludeRoutes" name="excludeRoutes" rows="3"
+                  aria-describedby="excludeRoutes-hint">/logout</textarea>
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset class="group">
+            <legend>2. Autenticação (Opcional)</legend>
+
+            <label class="check-label" for="authEnabled">
+              <input type="checkbox" id="authEnabled" name="authEnabled" class="brand-check" />
+              <span>Este sistema exige login?</span>
+            </label>
+
+            <div id="authFields" class="collapsible" hidden>
+              <p class="info-note">
+                Use apenas contas sintéticas de homologação. As senhas digitadas ficam somente em memória durante esta
+                execução e não são gravadas em arquivos YAML.
+              </p>
+
+              <div class="field">
+                <label for="loginPath">Caminho da tela de login</label>
+                <span id="loginPath-hint" class="hint">Ex.: /login ou /auth/signin</span>
+                <input type="text" id="loginPath" name="loginPath" value="/login" aria-describedby="loginPath-hint" />
+              </div>
+
+              <div class="two-cols">
+                <div class="field">
+                  <label for="adminUsername">Usuário / E-mail (Admin)</label>
+                  <span id="adminUsername-hint" class="hint">Perfil principal dos testes</span>
+                  <input type="text" id="adminUsername" name="adminUsername" autocomplete="off"
+                    aria-describedby="adminUsername-hint" />
+                </div>
+                <div class="field">
+                  <label for="adminPassword">Senha (Admin)</label>
+                  <span id="adminPassword-hint" class="hint">Mantida apenas em memória</span>
+                  <input type="password" id="adminPassword" name="adminPassword" autocomplete="off"
+                    aria-describedby="adminPassword-hint" />
+                </div>
+              </div>
+
+              <div class="two-cols">
+                <div class="field">
+                  <label for="userUsername">Usuário Comum (Opcional — p/ RBAC)</label>
+                  <span id="userUsername-hint" class="hint">Testa se usuário comum acessa áreas restritas</span>
+                  <input type="text" id="userUsername" name="userUsername" autocomplete="off"
+                    aria-describedby="userUsername-hint" />
+                </div>
+                <div class="field">
+                  <label for="userPassword">Senha Comum (Opcional)</label>
+                  <span id="userPassword-hint" class="hint">Mantida apenas em memória</span>
+                  <input type="password" id="userPassword" name="userPassword" autocomplete="off"
+                    aria-describedby="userPassword-hint" />
+                </div>
+              </div>
+
+              <details class="advanced-box">
+                <summary>Seletores CSS avançados (opcional — já preenchido com padrão comum)</summary>
+                <div class="field">
+                  <label for="usernameSelector">Seletor do campo de usuário</label>
+                  <input type="text" id="usernameSelector" name="usernameSelector"
+                    value='input[name="email"], input[name="username"]' />
+                </div>
+                <div class="field">
+                  <label for="passwordSelector">Seletor do campo de senha</label>
+                  <input type="text" id="passwordSelector" name="passwordSelector" value='input[type="password"]' />
+                </div>
+                <div class="field">
+                  <label for="submitSelector">Seletor do botão Entrar</label>
+                  <input type="text" id="submitSelector" name="submitSelector"
+                    value='button[type="submit"], input[type="submit"]' />
+                </div>
+                <div class="field">
+                  <label for="successUrlIncludes">Trecho da URL após login (opcional)</label>
+                  <input type="text" id="successUrlIncludes" name="successUrlIncludes" placeholder="Ex.: /dashboard" />
+                </div>
+              </details>
+            </div>
+          </fieldset>
+
+          <fieldset class="group">
+            <legend>3. Escolha os Bots e Opções</legend>
+
+            <div class="checks-stack">
+              <label class="check-label" for="botSmoke">
+                <input type="checkbox" id="botSmoke" class="brand-check" checked />
+                <span><strong>Bot 1 — Smoke:</strong> navega nas telas, captura erros no console, links/imagens
+                  quebradas e erro 500.</span>
+              </label>
+              <label class="check-label" for="botChaos">
+                <input type="checkbox" id="botChaos" class="brand-check" checked />
+                <span><strong>Bot 2 — Caos (Quebrar sistema):</strong> testa formulários vazios/extremos, duplo clique e
+                  F5 (pula botões de exclusão).</span>
+              </label>
+              <label class="check-label" for="botSecurity">
+                <input type="checkbox" id="botSecurity" class="brand-check" checked />
+                <span><strong>Bot 3 — Segurança:</strong> audita headers, cookies, CORS, stack traces e acesso indevido
+                  a rotas restritas.</span>
+              </label>
+              <label class="check-label" for="botStress">
+                <input type="checkbox" id="botStress" class="brand-check" checked />
+                <span><strong>Bot 4 — Estresse (Carga):</strong> simula vários usuários acessando ao mesmo tempo para medir
+                  lentidão e quedas.</span>
+              </label>
+              <div id="stressFields" class="collapsible">
+                <div class="two-cols">
+                  <div class="field">
+                    <label for="stressVirtualUsers">Usuários simultâneos (máx. 50)</label>
+                    <span id="stressVirtualUsers-hint" class="hint">Quantidade de acessos ao mesmo tempo (padrão: 8)</span>
+                    <input type="number" id="stressVirtualUsers" min="1" max="50" value="8" aria-describedby="stressVirtualUsers-hint" />
+                  </div>
+                  <div class="field">
+                    <label for="stressDurationSeconds">Duração em segundos (máx. 60)</label>
+                    <span id="stressDurationSeconds-hint" class="hint">Tempo máximo da carga controlada (padrão: 6s)</span>
+                    <input type="number" id="stressDurationSeconds" min="1" max="60" value="6" aria-describedby="stressDurationSeconds-hint" />
+                  </div>
+                </div>
+              </div>
+              <label class="check-label" for="botZap">
+                <input type="checkbox" id="botZap" class="brand-check" />
+                <span><strong>OWASP ZAP (Docker):</strong> varredura DAST adicional (requer Docker ativo na
+                  máquina).</span>
+              </label>
+              <label class="check-label" for="headedMode">
+                <input type="checkbox" id="headedMode" class="brand-check" />
+                <span><strong>Mostrar navegador aberto:</strong> abre a janela do Chrome/Chromium para você assistir os
+                  cliques ao vivo.</span>
+              </label>
+            </div>
+
+            <div class="field" style="margin-top: 12px;">
+              <label for="protectedRoutes">Rotas restritas (1 por linha — opcional)</label>
+              <span id="protectedRoutes-hint" class="hint">Ex.: /admin — o Bot de Segurança testa se abre sem login ou
+                com perfil comum</span>
+              <textarea id="protectedRoutes" name="protectedRoutes" rows="2" aria-describedby="protectedRoutes-hint"
+                placeholder="/admin"></textarea>
+            </div>
+          </fieldset>
+
+          <div class="form-actions">
+            <button type="submit" id="runBtn" class="btn btn-primary">Executar Testes Agora</button>
+            <button type="button" id="saveBtn" class="btn btn-secondary">Salvar Configuração (YAML)</button>
+          </div>
+        </form>
+      </section>
+
+      <div class="right-col">
+        <section class="panel" aria-labelledby="live-heading">
+          <div class="panel-header">
+            <h2 id="live-heading">Acompanhamento ao Vivo</h2>
+            <span id="runStatusBadge" class="status-pill status-idle">Aguardando</span>
+          </div>
+
+          <div id="summaryCards" class="summary-grid" hidden>
+            <div class="mini-card"><span class="mini-label">Status</span><strong id="sumOverall">-</strong></div>
+            <div class="mini-card"><span class="mini-label">Críticas</span><strong id="sumCrit">0</strong></div>
+            <div class="mini-card"><span class="mini-label">Altas</span><strong id="sumHigh">0</strong></div>
+            <div class="mini-card"><span class="mini-label">Médias</span><strong id="sumMed">0</strong></div>
+            <div class="mini-card"><span class="mini-label">Baixas/Info</span><strong id="sumLow">0</strong></div>
+          </div>
+
+          <div id="reportCta" class="report-cta" hidden>
+            <a id="openReportLink" href="#" target="_blank" rel="noopener" class="btn btn-success">
+              Abrir Relatório Completo (HTML)
+            </a>
+          </div>
+
+          <pre id="liveLogs" class="log-output" aria-live="off">Nenhum teste iniciado ainda.</pre>
+        </section>
+
+        <section class="panel" aria-labelledby="history-heading">
+          <div class="panel-header">
+            <h2 id="history-heading">Histórico de Relatórios</h2>
+            <button type="button" id="refreshReportsBtn" class="btn btn-small">Atualizar</button>
+          </div>
+          <div id="reportsEmpty" class="muted">Nenhum relatório gerado ainda.</div>
+          <div class="table-wrap" id="reportsTableWrap" hidden>
+            <table>
+              <thead>
+                <tr>
+                  <th>Sistema</th>
+                  <th>Status</th>
+                  <th>Total</th>
+                  <th>Ação</th>
+                </tr>
+              </thead>
+              <tbody id="reportsTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+
+</html>

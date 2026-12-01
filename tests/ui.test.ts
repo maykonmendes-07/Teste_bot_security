@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import type http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  createUiServer,
+  isAllowedLocalHost,
+  isAllowedLocalOrigin,
+  normalizeAllowedHosts,
+  resolveSafeSubpath,
+  sanitizeSystemId,
+} from '../src/ui/server.js';
+
+test('ui helpers: sanitizeSystemId, normalizeAllowedHosts, host/origin e resolveSafeSubpath', () => {
+  assert.equal(sanitizeSystemId('Meu-Sistema_1'), 'meu-sistema_1');
+  assert.throws(() => sanitizeSystemId('../evil'), /inválido/i);
+  assert.throws(() => sanitizeSystemId('com espaco'), /inválido/i);
+  assert.throws(() => sanitizeSystemId(''), /inválido/i);
+
+  assert.deepEqual(
+    normalizeAllowedHosts(['https://App.Homolog.Empresa.com:8443/login', '*.homolog.empresa.com']),
+    ['app.homolog.empresa.com', '*.homolog.empresa.com'],
+  );
+
+  assert.equal(isAllowedLocalHost('127.0.0.1:4180'), true);
+  assert.equal(isAllowedLocalHost('localhost:4180'), true);
+  assert.equal(isAllowedLocalHost('evil.example:4180'), false);
+  assert.equal(isAllowedLocalOrigin('http://127.0.0.1:4180'), true);
+  assert.equal(isAllowedLocalOrigin('https://evil.example'), false);
+
+  const safe = resolveSafeSubpath('c:/app/reports', 'demo-local', 'report.html');
+  assert.equal(safe.endsWith('report.html'), true);
+  assert.throws(() => resolveSafeSubpath('c:/app/reports', '..', '..', 'etc', 'passwd'), /fora do diretório/i);
+});
+
+test('ui server: serve interface, favicon, pattern /v válido, configs/relatórios e guardrail', async () => {
+  const server: http.Server = createUiServer({ baseDir: process.cwd() });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const homeRes = await fetch(`${baseUrl}/`);
+    assert.equal(homeRes.status, 200);
+    assert.equal(homeRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(homeRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok(homeRes.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
+    const homeHtml = await homeRes.text();
+    assert.equal(homeHtml.includes('<meta name="color-scheme" content="light dark"'), true);
+    assert.equal(homeHtml.includes('<link rel="icon"'), true);
+
+    const patternMatch = homeHtml.match(/id="systemId"[^>]*pattern="([^"]+)"/);
+    assert.ok(patternMatch, 'Campo systemId deve possuir atributo pattern');
+    assert.doesNotThrow(() => new RegExp(`^(?:${patternMatch[1]})$`, 'v'));
+
+    const favRes = await fetch(`${baseUrl}/favicon.ico`);
+    assert.equal(favRes.status, 204);
+
+    const cfgRes = await fetch(`${baseUrl}/api/configs`);
+    assert.equal(cfgRes.status, 200);
+    const configs = (await cfgRes.json()) as Array<{ systemId: string }>;
+    assert.equal(Array.isArray(configs), true);
+    assert.equal(configs.some((c) => c.systemId === 'demo-local'), true);
+
+    const repRes = await fetch(`${baseUrl}/api/reports`);
+    assert.equal(repRes.status, 200);
+    const reports = (await repRes.json()) as unknown[];
+    assert.equal(Array.isArray(reports), true);
+
+    const blockedRun = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemId: 'prod-check',
+        systemName: 'Teste Bloqueado',
+        baseUrl: 'https://prod.empresa.com',
+        allowedHosts: ['*.homolog.empresa.com'],
+        bots: ['smoke'],
+      }),
+    });
+    assert.equal(blockedRun.status, 400);
+    const blockedJson = (await blockedRun.json()) as { error: string };
+    assert.match(blockedJson.error, /Guardrail|produção/i);
+
+    const crossOriginRun = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ systemId: 'x', systemName: 'x', baseUrl: 'http://127.0.0.1:4173', allowedHosts: ['127.0.0.1'] }),
+    });
+    assert.equal(crossOriginRun.status, 403);
+
+    const wrongCtRun = await fetch(`${baseUrl}/api/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'raw',
+    });
+    assert.equal(wrongCtRun.status, 415);
+
+    const traversalRes = await fetch(`${baseUrl}/reports/..%2F..%2Fpackage.json`);
+    assert.equal(traversalRes.status >= 400 && traversalRes.status < 500, true);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+});
+
+test('ui server: aceita bot stress e normaliza URL colada em allowedHosts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-ui-save-'));
+  const server: http.Server = createUiServer({ baseDir: tmpDir });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const saveRes = await fetch(`${baseUrl}/api/configs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemId: 'portal-homolog',
+        systemName: 'Portal Homolog',
+        baseUrl: 'http://127.0.0.1:4173',
+        allowedHosts: ['http://127.0.0.1:4173/'],
+        bots: ['smoke', 'stress'],
+        stress: { virtualUsers: 10, durationSeconds: 5, maxRequests: 100 },
+        auth: {
+          enabled: true,
+          adminUsername: 'alice@empresa.com',
+          adminPassword: 'superSecretPassword',
+        },
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saved = (await saveRes.json()) as { savedFile: string };
+    assert.equal(saved.savedFile, 'configs/portal-homolog.yaml');
+
+    const savedYaml = fs.readFileSync(path.join(tmpDir, saved.savedFile), 'utf-8');
+    assert.equal(savedYaml.includes('${PORTAL_HOMOLOG_ADMIN_USER}'), true);
+    assert.equal(savedYaml.includes('alice@empresa.com'), false);
+    assert.equal(savedYaml.includes('superSecretPassword'), false);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

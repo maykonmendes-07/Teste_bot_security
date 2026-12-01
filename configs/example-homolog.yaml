@@ -1,0 +1,96 @@
+# Modelo de configuração para um sistema em homologação
+# Copie este arquivo para configs/meu-sistema.yaml e ajuste conforme sua aplicação.
+
+systemId: meu-sistema-homolog
+systemName: Meu Sistema (Homologação)
+baseUrl: https://app.homolog.empresa.local
+
+# TRAVA OBRIGATÓRIA DE AMBIENTE:
+# O orquestrador aborta imediatamente se o host de baseUrl não estiver aqui.
+# Nunca use "*" isolado ou domínios de produção.
+allowedHosts:
+  - app.homolog.empresa.local
+  - "*.homolog.empresa.local"
+
+# Rotas iniciais que serão visitadas (o Smoke Bot também descobre links internos)
+routes:
+  - /
+  - /dashboard
+  - /cadastros
+
+# Rotas que o bot não deve acessar (ex.: logout, integrações pagas)
+excludeRoutes:
+  - /logout
+  - /sair
+
+# Se true, o CLI retorna código de saída 2 quando houver falhas CRITICAL ou HIGH (útil em CI/CD)
+failOnHigh: false
+
+# Autenticação opcional (recomenda-se usuários sintéticos exclusivos para QA)
+auth:
+  enabled: true
+  loginPath: /login
+  usernameSelector: 'input[name="email"], input[name="username"]'
+  passwordSelector: 'input[type="password"]'
+  submitSelector: 'button[type="submit"]'
+  successUrlIncludes: /dashboard
+  profiles:
+    - role: admin
+      username: ${HOMOLOG_ADMIN_USER}
+      password: ${HOMOLOG_ADMIN_PASS}
+    - role: user
+      username: ${HOMOLOG_USER_EMAIL}
+      password: ${HOMOLOG_USER_PASS}
+
+bots:
+  smoke:
+    enabled: true
+    maxPages: 15
+    slowThresholdMs: 4000
+
+  chaos:
+    enabled: true
+    maxForms: 10
+    maxRandomClicks: 15
+    destructiveDenyKeywords:
+      - excluir
+      - deletar
+      - apagar
+      - delete
+      - remove
+      - cancelar conta
+      - pagar
+      - finalizar compra
+      - logout
+      - sair
+
+  security:
+    enabled: true
+    # Rotas que devem exigir autenticação e/ou perfil específico (RBAC)
+    protectedRoutes:
+      - path: /admin
+        allowedRoles:
+          - admin
+        deniedContentIndicators:
+          - acesso negado
+          - não autorizado
+          - forbidden
+    # Endpoints extras para checagem defensiva de CORS
+    apiCheckPaths:
+      - /api/health
+    # Integração opcional com OWASP ZAP via Docker (requer Docker ativo)
+    zap:
+      enabled: false
+      dockerImage: ghcr.io/zaproxy/zaproxy:stable
+      timeoutMs: 180000
+
+  stress:
+    enabled: true
+    # Limites rígidos de segurança: máx. 50 usuários simultâneos, 60s e 2000 requisições
+    virtualUsers: 8
+    durationSeconds: 6
+    maxRequests: 120
+    requestTimeoutMs: 5000
+    p95ThresholdMs: 1500
+    errorRateThresholdPct: 5
+    concurrentBrowserTabs: 3

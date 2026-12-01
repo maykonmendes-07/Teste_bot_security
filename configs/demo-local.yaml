@@ -1,0 +1,76 @@
+systemId: demo-local
+systemName: Aplicação Demo de Homologação Local
+baseUrl: http://127.0.0.1:4173
+
+allowedHosts:
+  - 127.0.0.1
+  - localhost
+
+routes:
+  - /
+  - /cadastro
+  - /admin
+
+excludeRoutes:
+  - /logout
+
+auth:
+  enabled: true
+  loginPath: /login
+  usernameSelector: 'input[name="username"]'
+  passwordSelector: 'input[name="password"]'
+  submitSelector: 'button[type="submit"]'
+  successUrlIncludes: /
+  profiles:
+    - role: admin
+      username: ${HOMOLOG_ADMIN_USER:-admin}
+      password: ${HOMOLOG_ADMIN_PASS:-admin123}
+    - role: user
+      username: ${HOMOLOG_USER_EMAIL:-user}
+      password: ${HOMOLOG_USER_PASS:-user123}
+
+bots:
+  smoke:
+    enabled: true
+    maxPages: 10
+    slowThresholdMs: 3000
+
+  chaos:
+    enabled: true
+    maxForms: 5
+    maxRandomClicks: 10
+    destructiveDenyKeywords:
+      - excluir
+      - deletar
+      - apagar
+      - delete
+      - remove
+      - logout
+      - sair
+
+  security:
+    enabled: true
+    protectedRoutes:
+      - path: /admin
+        allowedRoles:
+          - admin
+        deniedContentIndicators:
+          - acesso negado
+          - não autorizado
+    apiCheckPaths:
+      - /api/status
+    zap:
+      enabled: false
+
+  stress:
+    enabled: true
+    virtualUsers: 8
+    durationSeconds: 4
+    maxRequests: 80
+    requestTimeoutMs: 5000
+    p95ThresholdMs: 300
+    errorRateThresholdPct: 5
+    concurrentBrowserTabs: 2
+    routes:
+      - /
+      - /carga
