@@ -74,20 +74,42 @@ const UiConfigPayloadSchema = z.object({
     .array(z.enum(['smoke', 'chaos', 'security', 'stress', 'zap']))
     .default(['smoke', 'chaos', 'security', 'stress']),
   headed: z.boolean().default(false),
+  approvalMode: z.enum(['auto', 'ask-before-heavy']).default('auto'),
   stress: StressPayloadSchema.optional(),
+  auth: AuthPayloadSchema.optional(),
+});
+
+const RetestPayloadSchema = z.object({
+  systemId: z.string().min(1),
+  systemName: z.string().optional(),
+  baseUrl: z.string().url(),
+  allowedHosts: z.array(z.string().min(1)).min(1),
+  targetPath: z.string().default('/'),
+  bot: z.enum(['smoke', 'chaos', 'security', 'stress']),
+  headed: z.boolean().default(false),
   auth: AuthPayloadSchema.optional(),
 });
 
 type UiConfigPayload = z.infer<typeof UiConfigPayloadSchema>;
 
+interface PendingApprovalState {
+  stepId: string;
+  bot: BotName;
+  title: string;
+  details: string;
+  resolve: (decision: 'approve' | 'skip') => void;
+}
+
 interface RunJob {
   jobId: string;
   systemId: string;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'waiting_approval' | 'completed' | 'cancelled' | 'failed';
   logs: string[];
   reportUrl?: string;
   summary?: RunSummary;
   error?: string;
+  abortController: AbortController;
+  pendingApproval?: PendingApprovalState;
   subscribers: Set<http.ServerResponse>;
 }
 
@@ -562,9 +584,97 @@ export function createUiServer(options?: UiServerOptions): http.Server {
         return;
       }
 
-      // API: Start a new run job
+      // API: Start a new run job (or targeted defensive retest)
+      const launchBackgroundJob = (
+        targetConfig: TargetConfig,
+        botsToRun: BotName[],
+        headless: boolean,
+        approvalMode: 'auto' | 'ask-before-heavy',
+        initialLog: string,
+      ): string => {
+        const jobId = `job-${Date.now()}`;
+        const job: RunJob = {
+          jobId,
+          systemId: targetConfig.systemId,
+          status: 'running',
+          logs: [initialLog],
+          abortController: new AbortController(),
+          subscribers: new Set(),
+        };
+        jobs.set(jobId, job);
+
+        void (async () => {
+          try {
+            const { report, outputDir } = await runSuite(
+              targetConfig,
+              {
+                configPath: '<ui>',
+                bots: botsToRun,
+                headless,
+                outDir: path.join(reportsDir, targetConfig.systemId),
+                failOnHigh: false,
+              },
+              {
+                onLog: (msg) => appendJobLog(job, msg),
+                signal: job.abortController.signal,
+                requestApproval:
+                  approvalMode === 'ask-before-heavy'
+                    ? (reqApproval) =>
+                        new Promise<'approve' | 'skip'>((resolve) => {
+                          if (job.abortController.signal.aborted) {
+                            resolve('skip');
+                            return;
+                          }
+                          job.status = 'waiting_approval';
+                          job.pendingApproval = { ...reqApproval, resolve };
+                          for (const sub of job.subscribers) {
+                            emitSse(sub, 'approval_required', reqApproval);
+                          }
+                        })
+                    : undefined,
+              },
+            );
+
+            const runFolder = path.basename(outputDir);
+            job.status = job.abortController.signal.aborted ? 'cancelled' : 'completed';
+            job.summary = report.summary;
+            job.reportUrl = `/reports/${encodeURIComponent(targetConfig.systemId)}/${encodeURIComponent(runFolder)}/report.html`;
+            appendJobLog(
+              job,
+              job.status === 'cancelled'
+                ? `⏹ Execução cancelada pelo operador. Relatório parcial salvo (${report.summary.total} achado(s)).`
+                : `🏁 Concluído! Status: ${report.summary.overallStatus} | Total: ${report.summary.total} achado(s).`,
+            );
+            for (const sub of job.subscribers) {
+              emitSse(sub, 'done', {
+                status: job.status,
+                summary: job.summary,
+                reportUrl: job.reportUrl,
+              });
+              sub.end();
+            }
+            job.subscribers.clear();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            job.status = job.abortController.signal.aborted ? 'cancelled' : 'failed';
+            job.error = msg;
+            appendJobLog(job, `❌ Erro na execução: ${msg}`);
+            for (const sub of job.subscribers) {
+              emitSse(sub, 'done', { status: job.status, error: job.error });
+              sub.end();
+            }
+            job.subscribers.clear();
+          }
+        })();
+
+        return jobId;
+      };
+
+      const findActiveJob = () =>
+        Array.from(jobs.values()).find((j) => j.status === 'running' || j.status === 'waiting_approval');
+
       if (method === 'POST' && pathname === '/api/run') {
-        const runningJob = Array.from(jobs.values()).find((j) => j.status === 'running');
+        const runningJob = findActiveJob();
         if (runningJob) {
           sendJson(res, 409, {
             error: `Já existe uma execução em andamento (${runningJob.jobId}). Aguarde concluir.`,
@@ -587,63 +697,115 @@ export function createUiServer(options?: UiServerOptions): http.Server {
 
         const normalizedPayload = { ...parsed.data, allowedHosts: normalizedHosts };
         const targetConfig = buildTargetConfigForRun(normalizedPayload, safeId);
-        const jobId = `job-${Date.now()}`;
-        const job: RunJob = {
-          jobId,
-          systemId: safeId,
-          status: 'running',
-          logs: [`Iniciando execução para "${targetConfig.systemName}" (${targetConfig.baseUrl})...`],
-          subscribers: new Set(),
-        };
-        jobs.set(jobId, job);
-
-        void (async () => {
-          try {
-            const { report, outputDir } = await runSuite(
-              targetConfig,
-              {
-                configPath: '<ui>',
-                bots: parsed.data.bots,
-                headless: !parsed.data.headed,
-                outDir: path.join(reportsDir, safeId),
-                failOnHigh: false,
-              },
-              {
-                onLog: (msg) => appendJobLog(job, msg),
-              },
-            );
-
-            const runFolder = path.basename(outputDir);
-            job.status = 'completed';
-            job.summary = report.summary;
-            job.reportUrl = `/reports/${encodeURIComponent(safeId)}/${encodeURIComponent(runFolder)}/report.html`;
-            appendJobLog(
-              job,
-              `🏁 Concluído! Status: ${report.summary.overallStatus} | Total: ${report.summary.total} achado(s).`,
-            );
-            for (const sub of job.subscribers) {
-              emitSse(sub, 'done', {
-                status: job.status,
-                summary: job.summary,
-                reportUrl: job.reportUrl,
-              });
-              sub.end();
-            }
-            job.subscribers.clear();
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            job.status = 'failed';
-            job.error = msg;
-            appendJobLog(job, `❌ Erro na execução: ${msg}`);
-            for (const sub of job.subscribers) {
-              emitSse(sub, 'done', { status: job.status, error: job.error });
-              sub.end();
-            }
-            job.subscribers.clear();
-          }
-        })();
+        const jobId = launchBackgroundJob(
+          targetConfig,
+          parsed.data.bots,
+          !parsed.data.headed,
+          parsed.data.approvalMode,
+          `Iniciando execução para "${targetConfig.systemName}" (${targetConfig.baseUrl})...`,
+        );
 
         sendJson(res, 202, { jobId });
+        return;
+      }
+
+      // API: Targeted single-route defensive retest
+      if (method === 'POST' && pathname === '/api/retest') {
+        const runningJob = findActiveJob();
+        if (runningJob) {
+          sendJson(res, 409, {
+            error: `Já existe uma execução em andamento (${runningJob.jobId}). Aguarde concluir.`,
+          });
+          return;
+        }
+
+        const rawBody = await readJsonBody(req);
+        const parsed = RetestPayloadSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          sendJson(res, 400, {
+            error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+          });
+          return;
+        }
+
+        const safeId = sanitizeSystemId(parsed.data.systemId);
+        const normalizedHosts = normalizeAllowedHosts(parsed.data.allowedHosts);
+        assertAllowedTarget(parsed.data.baseUrl, normalizedHosts);
+
+        const targetConfig = buildTargetConfigForRun(
+          {
+            systemId: safeId,
+            systemName: parsed.data.systemName || safeId,
+            baseUrl: parsed.data.baseUrl,
+            allowedHosts: normalizedHosts,
+            routes: [parsed.data.targetPath || '/'],
+            excludeRoutes: ['/logout'],
+            protectedRoutes: parsed.data.targetPath ? [parsed.data.targetPath] : [],
+            bots: [parsed.data.bot],
+            headed: parsed.data.headed,
+            approvalMode: 'auto',
+            auth: parsed.data.auth,
+          },
+          safeId,
+        );
+
+        const jobId = launchBackgroundJob(
+          targetConfig,
+          [parsed.data.bot],
+          !parsed.data.headed,
+          'auto',
+          `Iniciando reteste defensivo (${parsed.data.bot}) em "${parsed.data.targetPath}" (${targetConfig.baseUrl})...`,
+        );
+
+        sendJson(res, 202, { jobId });
+        return;
+      }
+
+      // API: Cancel active run job
+      const cancelMatch = pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);
+      if (method === 'POST' && cancelMatch) {
+        const job = jobs.get(decodeURIComponent(cancelMatch[1]));
+        if (!job) {
+          sendJson(res, 404, { error: 'Execução não encontrada.' });
+          return;
+        }
+        job.abortController.abort();
+        if (job.pendingApproval) {
+          const resolveFn = job.pendingApproval.resolve;
+          job.pendingApproval = undefined;
+          resolveFn('skip');
+        }
+        appendJobLog(job, '⏹ Solicitação de cancelamento recebida. Finalizando etapa atual...');
+        sendJson(res, 200, { ok: true, status: 'cancelling' });
+        return;
+      }
+
+      // API: Human-in-the-Loop approval decision
+      const decisionMatch = pathname.match(/^\/api\/runs\/([^/]+)\/decision$/);
+      if (method === 'POST' && decisionMatch) {
+        const job = jobs.get(decodeURIComponent(decisionMatch[1]));
+        if (!job) {
+          sendJson(res, 404, { error: 'Execução não encontrada.' });
+          return;
+        }
+        if (!job.pendingApproval) {
+          sendJson(res, 409, { error: 'Nenhuma aprovação pendente para esta execução.' });
+          return;
+        }
+        const rawBody = await readJsonBody(req);
+        const decisionParsed = z.object({ action: z.enum(['approve', 'skip']) }).safeParse(rawBody);
+        if (!decisionParsed.success) {
+          sendJson(res, 400, { error: 'Informe action: "approve" ou "skip".' });
+          return;
+        }
+        const pending = job.pendingApproval;
+        job.pendingApproval = undefined;
+        job.status = 'running';
+        pending.resolve(decisionParsed.data.action);
+        for (const sub of job.subscribers) {
+          emitSse(sub, 'approval_resolved', { stepId: pending.stepId, action: decisionParsed.data.action });
+        }
+        sendJson(res, 200, { ok: true, action: decisionParsed.data.action });
         return;
       }
 
@@ -663,6 +825,14 @@ export function createUiServer(options?: UiServerOptions): http.Server {
           reportUrl: job.reportUrl,
           summary: job.summary,
           error: job.error,
+          pendingApproval: job.pendingApproval
+            ? {
+                stepId: job.pendingApproval.stepId,
+                bot: job.pendingApproval.bot,
+                title: job.pendingApproval.title,
+                details: job.pendingApproval.details,
+              }
+            : null,
         });
         return;
       }
@@ -686,7 +856,7 @@ export function createUiServer(options?: UiServerOptions): http.Server {
           emitSse(res, 'log', { line });
         }
 
-        if (job.status !== 'running') {
+        if (job.status !== 'running' && job.status !== 'waiting_approval') {
           emitSse(res, 'done', {
             status: job.status,
             summary: job.summary,
@@ -695,6 +865,15 @@ export function createUiServer(options?: UiServerOptions): http.Server {
           });
           res.end();
           return;
+        }
+
+        if (job.pendingApproval) {
+          emitSse(res, 'approval_required', {
+            stepId: job.pendingApproval.stepId,
+            bot: job.pendingApproval.bot,
+            title: job.pendingApproval.title,
+            details: job.pendingApproval.details,
+          });
         }
 
         job.subscribers.add(res);
@@ -750,9 +929,19 @@ export function createUiServer(options?: UiServerOptions): http.Server {
             'NEW',
             'PERSISTENT',
             'BASELINE',
+            'A01:2025',
+            'A02:2025',
+            'A03:2025',
+            'A04:2025',
+            'A05:2025',
+            'A06:2025',
+            'A07:2025',
+            'A08:2025',
+            'A09:2025',
+            'A10:2025',
           ]);
           const pdfQs = new URLSearchParams({ expand: '1' });
-          for (const key of ['sev', 'bot', 'diff'] as const) {
+          for (const key of ['sev', 'bot', 'diff', 'owasp'] as const) {
             const v = reqUrl.searchParams.get(key);
             if (v && allowedFilterVals.has(v)) pdfQs.set(key, v);
           }

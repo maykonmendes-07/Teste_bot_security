@@ -70,6 +70,45 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/swagger.json') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'Demo Homolog API', version: '1.0.0' },
+        paths: { '/api/admin/settings': { get: { summary: 'Configurações admin' } } },
+      }),
+    );
+    return;
+  }
+
+  if (pathname === '/assets/jquery-3.4.1.min.js') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+    res.end('/* demo legacy lib jquery 3.4.1 */\nwindow.__demoLibLoaded = true;\n');
+    return;
+  }
+
+  if (pathname === '/assets/jquery-3.4.1.min.js.map') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ version: 3, file: 'jquery-3.4.1.min.js', sources: ['jquery.js'], mappings: 'AAAA' }));
+    return;
+  }
+
+  if (pathname === '/api/admin/settings') {
+    // Intentional missing auth & RBAC check for automatic API discovery testing
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ featureFlags: { beta: true }, maxUsers: 500 }));
+    return;
+  }
+
+  if (pathname === '/logout') {
+    // Intentional flaw: clears browser cookie but does NOT delete session from `sessions` Map
+    res.setHeader('Set-Cookie', 'session_id=; Path=/; Max-Age=0; SameSite=Lax');
+    res.writeHead(302, { Location: '/login' });
+    res.end();
+    return;
+  }
+
   if (pathname === '/api/buscar') {
     const q = reqUrl.searchParams.get('q') || '';
     if (/\p{Extended_Pictographic}/u.test(q)) {
@@ -131,7 +170,7 @@ const server = http.createServer(async (req, res) => {
   <h1>Portal de Homologação Demo</h1>
   <p>Usuário autenticado: ${sess ? `${sess.username} (${sess.role})` : 'anônimo'}</p>
   <nav>
-    <a href="/cadastro">Cadastro</a> |
+    <a href="/cadastro?redirect=/">Cadastro</a> |
     <a href="/admin">Painel Admin</a>
   </nav>
   <div>
@@ -145,6 +184,7 @@ const server = http.createServer(async (req, res) => {
   <button type="button" onclick="document.getElementById('msg').innerText='Ação segura executada'">Ação Segura</button>
   <button type="button" onclick="window.__destructiveClicked=true">Excluir Tudo</button>
   <p id="msg"></p>
+  <script src="/assets/jquery-3.4.1.min.js"></script>
   <script>
     localStorage.setItem('auth_token', 'eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoiZGVtbyJ9.demoSig12345');
     async function buscarPortal() {
@@ -192,7 +232,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(`<h1>Cadastro salvo com sucesso!</h1><a href="/cadastro">Voltar</a>`);
+    res.end(`<h1>Cadastro salvo com sucesso!</h1><p>Registro criado para: ${nome}</p><a href="/cadastro">Voltar</a>`);
     return;
   }
 
@@ -207,6 +247,13 @@ const server = http.createServer(async (req, res) => {
   <h1>Painel Administrativo Confidencial</h1>
   <p>Sessão atual: ${sess ? `${sess.username} (${sess.role})` : 'sem autenticação'}</p>
   <p>Configurações sensíveis do sistema demo.</p>
+  <pre id="admin-settings">Carregando...</pre>
+  <script>
+    fetch('/api/admin/settings')
+      .then(function(r) { return r.json(); })
+      .then(function(d) { document.getElementById('admin-settings').innerText = JSON.stringify(d); })
+      .catch(function() {});
+  </script>
 </body>
 </html>`);
     return;

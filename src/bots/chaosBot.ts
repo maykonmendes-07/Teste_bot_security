@@ -1,7 +1,9 @@
 import type { Page } from 'playwright';
 import { createAuthenticatedContext } from '../core/auth.js';
 import { sanitizeHeaders, sanitizeText } from '../core/sanitizer.js';
-import type { BotExecutionContext, BotRunResult, Finding } from '../types.js';
+import { classifyFieldSemantics } from '../core/siteGraph.js';
+import { recordTrafficExchange } from '../core/trafficRecorder.js';
+import type { BotExecutionContext, BotRunResult, Finding, SemanticFieldType } from '../types.js';
 import { buildFinding, captureScreenshot, isDestructiveText, isRouteExcluded } from './botUtils.js';
 
 const BENIGN_BOUNDARY_VALUES = {
@@ -9,14 +11,23 @@ const BENIGN_BOUNDARY_VALUES = {
   whitespace: '     ',
   longText: `[BOT-QA] ${'A'.repeat(350)}`,
   emojiText: '[BOT-QA] Teste 😀🔥🚀🎉👍💻🇧🇷👨‍👩‍👧‍👦',
+  markupQuotes: '[BOT-QA] <b>teste</b> \'aspas\' "duplas"',
   accentSymbols: '[BOT-QA] João Ação Çãõ — R$ 1.250,00 (100%)',
   negativeNumber: '-999999',
   invalidEmail: 'usuario-invalido',
   invalidDate: '9999-13-45',
+  invalidCpf: '00000000000',
+  invalidPhone: '00000',
+  negativeCurrency: '-150.75',
+  invalidUrl: 'endereco-invalido',
   validText: '[BOT-QA] Teste Automatizado',
   validEmail: 'bot.qa@homolog.local',
   validNumber: '25',
   validDate: '2026-11-30',
+  validCpf: '11144477735',
+  validPhone: '11999990000',
+  validCurrency: '125.50',
+  validUrl: 'https://homolog.local/teste',
 };
 
 interface ScenarioListeners {
@@ -27,8 +38,9 @@ interface ScenarioListeners {
 function attachScenarioListeners(
   page: Page,
   baseOrigin: string,
-  sharedResponses: BotExecutionContext['sharedState']['capturedResponses'],
+  sharedState: BotExecutionContext['sharedState'],
 ): ScenarioListeners {
+  const sharedResponses = sharedState.capturedResponses;
   const errors: ScenarioListeners['errors'] = [];
 
   const onPageError = (err: Error) => {
@@ -65,12 +77,20 @@ function attachScenarioListeners(
       }
     }
 
+    const sanitizedHeaders = sanitizeHeaders(response.headers());
     sharedResponses.push({
       url: resUrl,
       status,
-      headers: sanitizeHeaders(response.headers()),
+      headers: sanitizedHeaders,
       bodySnippet,
       isDocument: response.request().resourceType() === 'document',
+    });
+    recordTrafficExchange(sharedState.trafficExchanges, {
+      method: response.request().method().toUpperCase(),
+      url: resUrl,
+      status,
+      responseHeaders: sanitizedHeaders,
+      bodySnippet,
     });
 
     if (status >= 500) {
@@ -110,10 +130,42 @@ async function isPageBlank(page: Page): Promise<boolean> {
 async function fillFormInputs(
   page: Page,
   formIndex: number,
-  mode: 'empty' | 'emoji' | 'longText' | 'boundary' | 'valid',
+  mode: 'empty' | 'emoji' | 'longText' | 'boundary' | 'markup' | 'valid',
 ): Promise<boolean> {
+  const fieldMetas = await page.evaluate((idx) => {
+    const forms = Array.from(document.querySelectorAll('form'));
+    const form = forms[idx];
+    if (!form) return [];
+    const inputs = Array.from(form.querySelectorAll('input, textarea, select')) as HTMLElement[];
+    return inputs.map((el) => {
+      const tagName = el.tagName.toLowerCase();
+      const inp = el as HTMLInputElement;
+      const type = tagName === 'input' ? (inp.type || 'text').toLowerCase() : tagName;
+      let labelText = '';
+      if (el.id) {
+        const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl) labelText = (lbl.textContent || '').trim();
+      }
+      if (!labelText) {
+        const parentLabel = el.closest('label');
+        if (parentLabel) labelText = (parentLabel.textContent || '').trim();
+      }
+      return {
+        tagName,
+        type,
+        name: el.getAttribute('name') || '',
+        id: el.id || '',
+        placeholder: el.getAttribute('placeholder') || '',
+        ariaLabel: el.getAttribute('aria-label') || '',
+        label: labelText,
+      };
+    });
+  }, formIndex);
+
+  const semanticTypes: SemanticFieldType[] = fieldMetas.map((meta) => classifyFieldSemantics(meta));
+
   return page.evaluate(
-    ({ idx, fillMode, values }) => {
+    ({ idx, fillMode, values, semantics }) => {
       const forms = Array.from(document.querySelectorAll('form'));
       const form = forms[idx];
       if (!form) return false;
@@ -123,10 +175,12 @@ async function fillFormInputs(
       >;
 
       let touched = false;
-      for (const el of inputs) {
+      for (let i = 0; i < inputs.length; i++) {
+        const el = inputs[i];
         if ((el as HTMLInputElement).disabled || (el as HTMLInputElement).readOnly) continue;
         const tag = el.tagName.toLowerCase();
         const type = tag === 'input' ? ((el as HTMLInputElement).type || 'text').toLowerCase() : tag;
+        const sem = semantics[i] || 'text';
 
         if (['hidden', 'submit', 'button', 'reset', 'file'].includes(type)) continue;
 
@@ -151,24 +205,49 @@ async function fillFormInputs(
         if (fillMode === 'empty') {
           nextVal = '';
         } else if (fillMode === 'emoji') {
-          if (type === 'email') nextVal = values.validEmail;
-          else if (type === 'number') nextVal = values.validNumber;
-          else if (type === 'date') nextVal = values.validDate;
+          if (sem === 'email' || type === 'email') nextVal = values.validEmail;
+          else if (sem === 'number' || type === 'number') nextVal = values.validNumber;
+          else if (sem === 'date' || type === 'date') nextVal = values.validDate;
+          else if (sem === 'cpf_cnpj') nextVal = values.validCpf;
+          else if (sem === 'phone') nextVal = values.validPhone;
+          else if (sem === 'currency') nextVal = values.validCurrency;
+          else if (sem === 'url') nextVal = values.validUrl;
           else nextVal = values.emojiText;
         } else if (fillMode === 'longText') {
-          if (type === 'email') nextVal = values.validEmail;
-          else if (type === 'number') nextVal = values.validNumber;
-          else if (type === 'date') nextVal = values.validDate;
+          if (sem === 'email' || type === 'email') nextVal = values.validEmail;
+          else if (sem === 'number' || type === 'number') nextVal = values.validNumber;
+          else if (sem === 'date' || type === 'date') nextVal = values.validDate;
+          else if (sem === 'cpf_cnpj') nextVal = values.validCpf;
+          else if (sem === 'phone') nextVal = values.validPhone;
+          else if (sem === 'currency') nextVal = values.validCurrency;
+          else if (sem === 'url') nextVal = values.validUrl;
           else nextVal = values.longText;
+        } else if (fillMode === 'markup') {
+          if (sem === 'email' || type === 'email') nextVal = values.validEmail;
+          else if (sem === 'number' || type === 'number') nextVal = values.validNumber;
+          else if (sem === 'date' || type === 'date') nextVal = values.validDate;
+          else if (sem === 'cpf_cnpj') nextVal = values.validCpf;
+          else if (sem === 'phone') nextVal = values.validPhone;
+          else if (sem === 'currency') nextVal = values.validCurrency;
+          else if (sem === 'url') nextVal = values.validUrl;
+          else nextVal = values.markupQuotes;
         } else if (fillMode === 'boundary') {
-          if (type === 'email') nextVal = values.invalidEmail;
-          else if (type === 'number') nextVal = values.negativeNumber;
-          else if (type === 'date') nextVal = values.invalidDate;
+          if (sem === 'email' || type === 'email') nextVal = values.invalidEmail;
+          else if (sem === 'number' || type === 'number') nextVal = values.negativeNumber;
+          else if (sem === 'date' || type === 'date') nextVal = values.invalidDate;
+          else if (sem === 'cpf_cnpj') nextVal = values.invalidCpf;
+          else if (sem === 'phone') nextVal = values.invalidPhone;
+          else if (sem === 'currency') nextVal = values.negativeCurrency;
+          else if (sem === 'url') nextVal = values.invalidUrl;
           else nextVal = values.whitespace;
         } else {
-          if (type === 'email') nextVal = values.validEmail;
-          else if (type === 'number') nextVal = values.validNumber;
-          else if (type === 'date') nextVal = values.validDate;
+          if (sem === 'email' || type === 'email') nextVal = values.validEmail;
+          else if (sem === 'number' || type === 'number') nextVal = values.validNumber;
+          else if (sem === 'date' || type === 'date') nextVal = values.validDate;
+          else if (sem === 'cpf_cnpj') nextVal = values.validCpf;
+          else if (sem === 'phone') nextVal = values.validPhone;
+          else if (sem === 'currency') nextVal = values.validCurrency;
+          else if (sem === 'url') nextVal = values.validUrl;
           else nextVal = values.validText;
         }
 
@@ -180,7 +259,7 @@ async function fillFormInputs(
 
       return touched;
     },
-    { idx: formIndex, fillMode: mode, values: BENIGN_BOUNDARY_VALUES },
+    { idx: formIndex, fillMode: mode, values: BENIGN_BOUNDARY_VALUES, semantics: semanticTypes },
   );
 }
 
@@ -216,9 +295,11 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
       ...sharedState.discoveredUrls,
       ...config.routes.map((r) => new URL(r, config.baseUrl).toString()),
     ]),
-  ).filter((u) => !isRouteExcluded(u, config.excludeRoutes));
+  ).filter((u) => !isRouteExcluded(u, config.excludeRoutes, config.denyPatterns));
 
-  const context = await createAuthenticatedContext(browser, config);
+  const context = await createAuthenticatedContext(browser, config, undefined, {
+    cache: sharedState.authStateCache,
+  });
 
   try {
     let formsTested = 0;
@@ -226,6 +307,7 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
     let standaloneTested = 0;
 
     for (const targetUrl of candidateUrls) {
+      if (ctx.signal?.aborted) break;
       if (formsTested >= chaosConfig.maxForms && totalClicksPerformed >= chaosConfig.maxRandomClicks) {
         break;
       }
@@ -249,7 +331,7 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
           const scenarios: Array<{
             name: string;
             plainLabel: string;
-            mode: 'empty' | 'emoji' | 'longText' | 'boundary' | 'valid';
+            mode: 'empty' | 'emoji' | 'longText' | 'boundary' | 'markup' | 'valid';
             doubleClick?: boolean;
           }> = [
             {
@@ -273,6 +355,11 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
               mode: 'boundary',
             },
             {
+              name: 'Envio de formulário com aspas e marcação HTML benigna',
+              plainLabel: 'Enviar texto com aspas e marcação HTML',
+              mode: 'markup',
+            },
+            {
               name: 'Duplo clique rápido no botão de envio',
               plainLabel: 'Clicar duas vezes rápido no botão de enviar',
               mode: 'valid',
@@ -282,7 +369,7 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
 
           for (const scenario of scenarios) {
             await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 12000 });
-            const listeners = attachScenarioListeners(page, baseOrigin, sharedState.capturedResponses);
+            const listeners = attachScenarioListeners(page, baseOrigin, sharedState);
 
             try {
               const filled = await fillFormInputs(page, fIdx, scenario.mode);
@@ -307,6 +394,46 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
               await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => undefined);
 
               const blank = await isPageBlank(page);
+              const hasUnescapedBold =
+                scenario.mode === 'markup'
+                  ? await page
+                      .evaluate(() =>
+                        Array.from(document.querySelectorAll('b')).some(
+                          (el) => (el.textContent || '').trim() === 'teste',
+                        ),
+                      )
+                      .catch(() => false)
+                  : false;
+
+              if (hasUnescapedBold) {
+                const screenshotPath = await captureScreenshot(page, screenshotsDir, 'chaos-markup-unescaped');
+                findings.push(
+                  buildFinding({
+                    bot: 'chaos',
+                    category: 'Escapamento de Formulário',
+                    owasp2025: 'A05:2025',
+                    ruleId: 'CHAOS-A05-UNESCAPED-HTML',
+                    severity: 'HIGH',
+                    title: 'O formulário exibiu marcação HTML digitada sem escape na tela',
+                    technicalTitle: 'Texto com tag HTML benigna (<b>teste</b>) renderizado como HTML ativo após POST',
+                    description:
+                      'Quando o usuário envia um texto contendo sinais de marcação HTML, a tela interpreta a tag como formatação em vez de mostrá-la como texto comum.',
+                    technicalDetails: `Após envio do cenário "${scenario.mode}" em ${targetUrl}, o DOM passou a conter elemento <b>teste</b> ativo.`,
+                    attackerImpact:
+                      'Se tags HTML digitadas em formulários forem interpretadas pelo navegador sem escape, invasores podem tentar injetar scripts na página (XSS).',
+                    url: targetUrl,
+                    recommendation:
+                      'Escapar todos os caracteres especiais HTML (<, >, ", \') antes de renderizar respostas ou dados enviados pelo usuário.',
+                    steps: [
+                      `Acessar ${targetUrl}`,
+                      `Enviar "${BENIGN_BOUNDARY_VALUES.markupQuotes}" no formulário #${fIdx + 1}`,
+                    ],
+                    evidence: { scenario: scenario.name, renderedTag: '<b>teste</b>' },
+                    screenshot: screenshotPath,
+                  }),
+                );
+              }
+
               if (listeners.errors.length > 0 || blank) {
                 const screenshotPath = await captureScreenshot(
                   page,
@@ -319,6 +446,8 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
                     buildFinding({
                       bot: 'chaos',
                       category: 'Formulários',
+                      owasp2025: 'A10:2025',
+                      ruleId: err.kind === '5xx' ? 'CHAOS-A10-FORM-5XX' : 'CHAOS-A10-FORM-ERR',
                       severity: err.kind === '5xx' ? 'CRITICAL' : err.kind === 'pageerror' ? 'HIGH' : 'MEDIUM',
                       title:
                         err.kind === '5xx'
@@ -354,6 +483,8 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
                     buildFinding({
                       bot: 'chaos',
                       category: 'Tela Quebrada',
+                      owasp2025: 'A10:2025',
+                      ruleId: 'CHAOS-A10-BLANK-SCREEN',
                       severity: 'HIGH',
                       title: 'A tela ficou totalmente em branco após o envio do formulário',
                       technicalTitle: `Renderização vazia (innerText.length === 0) após ${scenario.name}`,
@@ -374,7 +505,7 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
 
         // 2. Navigation Resilience (reload / back / forward)
         {
-          const listeners = attachScenarioListeners(page, baseOrigin, sharedState.capturedResponses);
+          const listeners = attachScenarioListeners(page, baseOrigin, sharedState);
           try {
             await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 12000 });
             await page.reload({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => undefined);
@@ -431,7 +562,7 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
             if (typeAttr.toLowerCase() === 'submit') continue;
 
             totalClicksPerformed++;
-            const listeners = attachScenarioListeners(page, baseOrigin, sharedState.capturedResponses);
+            const listeners = attachScenarioListeners(page, baseOrigin, sharedState);
             try {
               await btn.click({ timeout: 4000 }).catch(() => undefined);
               await page.waitForTimeout(250);
@@ -522,7 +653,7 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
             const el = standaloneLocator.nth(item.index);
             if (!(await el.isVisible().catch(() => false))) continue;
 
-            const listeners = attachScenarioListeners(page, baseOrigin, sharedState.capturedResponses);
+            const listeners = attachScenarioListeners(page, baseOrigin, sharedState);
             try {
               await el.click({ timeout: 3000 }).catch(() => undefined);
               await el.fill(tbScenario.value, { timeout: 3000 }).catch(() => undefined);
@@ -552,6 +683,8 @@ export async function runChaosBot(ctx: BotExecutionContext): Promise<BotRunResul
                     buildFinding({
                       bot: 'chaos',
                       category: 'Caixas de Texto',
+                      owasp2025: 'A10:2025',
+                      ruleId: err.kind === '5xx' ? 'CHAOS-A10-TEXTBOX-5XX' : 'CHAOS-A10-TEXTBOX-ERR',
                       severity: err.kind === '5xx' ? 'CRITICAL' : err.kind === 'pageerror' ? 'HIGH' : 'MEDIUM',
                       title:
                         err.kind === '5xx'

@@ -1,5 +1,19 @@
 const PROD_PREFIX_REGEX = /^(prod|producao|production)\./i;
 
+const FORBIDDEN_BROAD_WILDCARDS = new Set([
+  '*',
+  '*.*',
+  '*.gov',
+  '*.gov.br',
+  '*.edu',
+  '*.edu.br',
+  '*.mil',
+  '*.mil.br',
+  '*.org.br',
+  '*.com.br',
+  '*.com',
+]);
+
 function normalizePattern(pattern: string): string {
   return pattern.trim().toLowerCase();
 }
@@ -16,12 +30,44 @@ export function validateAllowedHostsList(allowedHosts: string[]): void {
     if (!pattern) {
       throw new Error('Guardrail de segurança: "allowedHosts" contém uma entrada vazia.');
     }
-    if (pattern === '*' || pattern === '*.*') {
+    if (FORBIDDEN_BROAD_WILDCARDS.has(pattern)) {
       throw new Error(
         `Guardrail de segurança: wildcard amplo "${raw}" é proibido em "allowedHosts". Especifique domínios de homologação explícitos (ex.: "*.homolog.empresa.com" ou "localhost").`,
       );
     }
   }
+}
+
+/** Verifica se a URL/rota corresponde a algum padrão proibido em denyPatterns (prefixo ou regex). */
+export function isPathDenied(urlStr: string, denyPatterns?: string[]): boolean {
+  if (!denyPatterns || denyPatterns.length === 0) return false;
+  let pathname = urlStr;
+  try {
+    pathname = new URL(urlStr).pathname;
+  } catch {
+    // keep raw string
+  }
+
+  for (const raw of denyPatterns) {
+    const pattern = raw.trim();
+    if (!pattern) continue;
+    if (pattern.startsWith('^') || pattern.includes('*')) {
+      try {
+        const regexStr = pattern.startsWith('^')
+          ? pattern
+          : `^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}`;
+        if (new RegExp(regexStr, 'i').test(pathname)) {
+          return true;
+        }
+      } catch {
+        // ignore invalid user regex and fallback to prefix
+      }
+    }
+    if (pathname === pattern || pathname.startsWith(pattern.endsWith('/') ? pattern : `${pattern}/`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isHostAllowed(hostname: string, allowedHosts: string[]): boolean {

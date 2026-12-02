@@ -17,6 +17,7 @@ excludeRoutes:
 auth:
   enabled: true
   loginPath: /login
+  logoutPath: /logout
   usernameSelector: 'input[name="username"]'
   passwordSelector: 'input[name="password"]'
   submitSelector: 'button[type="submit"]'

@@ -1,4 +1,5 @@
-import type { Finding, RunReport, Severity } from '../types.js';
+import { OWASP_2025_CATALOG, OWASP_2025_IDS, computeOwaspAndMaturity } from '../core/siteGraph.js';
+import type { Finding, Owasp2025Category, RunReport, Severity } from '../types.js';
 
 function escapeHtml(value: unknown): string {
   const str = String(value ?? '');
@@ -115,6 +116,23 @@ export const REPORT_PRINT_LIGHT_CSS = `
   .status-ok { background: #dcfce7 !important; color: #166534 !important; border-color: #16a34a !important; }
   .status-warn { background: #fef9c3 !important; color: #854d0e !important; border-color: #ca8a04 !important; }
   .status-fail { background: #fee2e2 !important; color: #991b1b !important; border-color: #dc2626 !important; }
+  .owasp-card {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .owasp-code { color: #1e293b !important; }
+  .owasp-name { color: #0f172a !important; }
+  .owasp-desc { color: #475569 !important; }
+  .owasp-card-ok { background: #f0fdf4 !important; border-color: #86efac !important; }
+  .owasp-card-warn { background: #fefce8 !important; border-color: #fde047 !important; }
+  .owasp-card-fail { background: #fef2f2 !important; border-color: #fca5a5 !important; }
+  .owasp-badge { background: #ede9fe !important; color: #5b21b6 !important; border: 1px solid #c4b5fd !important; }
+  .score-ok { color: #15803d !important; }
+  .score-warn { color: #a16207 !important; }
+  .score-fail { color: #b91c1c !important; }
 }
 `;
 
@@ -160,15 +178,30 @@ function renderFindingCard(f: Finding): string {
       )}</div></div>`
     : '';
 
+  const owaspBadgeHtml = f.owasp2025
+    ? `<span class="badge owasp-badge">${escapeHtml(f.owasp2025)}</span>`
+    : '';
+
+  const ruleIdLine = f.ruleId
+    ? `<div><strong>Regra:</strong> <code>${escapeHtml(f.ruleId)}</code></div>`
+    : '';
+
+  const exchangeLine = f.exchangeId
+    ? `<div><strong>Âncora HTTP:</strong> <code>${escapeHtml(f.exchangeId)}</code> (registrada em <code>graph.json</code>)</div>`
+    : '';
+
   return `
     <details class="finding-card sev-${escapeHtml(f.severity)}" data-severity="${escapeHtml(
       f.severity,
-    )}" data-bot="${escapeHtml(f.bot)}" data-diff="${escapeHtml(diffKey)}">
+    )}" data-bot="${escapeHtml(f.bot)}" data-diff="${escapeHtml(diffKey)}" data-owasp="${escapeHtml(
+      f.owasp2025 || 'NONE',
+    )}">
       <summary class="finding-summary">
         <span class="badge sev-badge-${escapeHtml(f.severity)}">${escapeHtml(
           SEVERITY_LABEL_PT[f.severity],
         )}</span>
         <span class="badge bot-badge">${escapeHtml(botLabel)}</span>
+        ${owaspBadgeHtml}
         <span class="badge diff-badge diff-${escapeHtml(diffKey)}">${escapeHtml(diffLabel)}</span>
         <div class="finding-titles">
           <span class="finding-title">${escapeHtml(f.title)}</span>
@@ -184,6 +217,8 @@ function renderFindingCard(f: Finding): string {
         ${screenshotHtml}
         <div class="tech-box">
           <div class="tech-box-title">Detalhes técnicos (para a equipe de desenvolvimento)</div>
+          ${ruleIdLine}
+          ${exchangeLine}
           ${techTitleLine}
           ${techDetailsLine}
           <div><strong>Endereço (URL):</strong> <code>${escapeHtml(f.url)}</code></div>
@@ -199,12 +234,46 @@ export function generateHtmlReport(report: RunReport): string {
     (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
   );
 
+  const computed = computeOwaspAndMaturity(report.findings);
+  const maturityScore = report.summary.maturityScore ?? computed.maturityScore;
+  const owaspSummary = report.summary.owaspSummary ?? computed.owaspSummary;
+  const scoreClass =
+    maturityScore >= 80 ? 'score-ok' : maturityScore >= 50 ? 'score-warn' : 'score-fail';
+
   const statusClass =
     report.summary.overallStatus === 'APROVADO'
       ? 'status-ok'
       : report.summary.overallStatus === 'ATENÇÃO'
         ? 'status-warn'
         : 'status-fail';
+
+  const owaspCardsHtml = OWASP_2025_IDS.map((id: Owasp2025Category) => {
+    const meta = OWASP_2025_CATALOG[id];
+    const slot = owaspSummary[id] ?? { count: 0, maxSeverity: null };
+    const cardState =
+      slot.count === 0
+        ? 'owasp-card-ok'
+        : slot.maxSeverity === 'CRITICAL' || slot.maxSeverity === 'HIGH'
+          ? 'owasp-card-fail'
+          : 'owasp-card-warn';
+    const badgeText =
+      slot.count === 0
+        ? 'OK (0)'
+        : `${slot.count} (${SEVERITY_LABEL_PT[slot.maxSeverity || 'INFO']})`;
+
+    return `<button type="button" class="owasp-card ${cardState}" onclick="filterByOwasp('${escapeHtml(id)}')" title="${escapeHtml(meta.shortDescPt)}">
+      <div class="owasp-card-top">
+        <span class="owasp-code">${escapeHtml(id)}</span>
+        <span class="owasp-count">${escapeHtml(badgeText)}</span>
+      </div>
+      <div class="owasp-name">${escapeHtml(meta.namePt)}</div>
+      <div class="owasp-desc">${escapeHtml(meta.shortDescPt)}</div>
+    </button>`;
+  }).join('\n');
+
+  const owaspFilterOptions = OWASP_2025_IDS.map(
+    (id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)} — ${escapeHtml(OWASP_2025_CATALOG[id].namePt)}</option>`,
+  ).join('');
 
   const fixedSection =
     report.fixedFindings.length > 0
@@ -398,9 +467,40 @@ export function generateHtmlReport(report: RunReport): string {
     .sev-badge-LOW { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
     .sev-badge-INFO { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
     .bot-badge { background: #334155; color: #e2e8f0; }
+    .owasp-badge { background: rgba(139, 92, 246, 0.22); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.4); }
     .diff-NEW { background: rgba(239, 68, 68, 0.18); color: #fda4af; }
     .diff-PERSISTENT { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
     .diff-BASELINE { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+    .score-ok { color: var(--ok); }
+    .score-warn { color: var(--med); }
+    .score-fail { color: var(--crit); }
+    .owasp-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+      gap: 10px;
+    }
+    .owasp-card {
+      text-align: left;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 0.15s ease;
+    }
+    .owasp-card:hover { border-color: #60a5fa; }
+    .owasp-card-ok { border-left: 4px solid var(--ok); }
+    .owasp-card-warn { border-left: 4px solid var(--med); background: rgba(234, 179, 8, 0.08); }
+    .owasp-card-fail { border-left: 4px solid var(--crit); background: rgba(239, 68, 68, 0.08); }
+    .owasp-card-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 0.78rem; }
+    .owasp-code { font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #93c5fd; }
+    .owasp-count { font-weight: 700; font-size: 0.74rem; }
+    .owasp-name { font-weight: 600; font-size: 0.86rem; line-height: 1.25; }
+    .owasp-desc { font-size: 0.74rem; color: var(--muted); line-height: 1.3; }
     .finding-body {
       padding: 12px 16px 16px;
       border-top: 1px solid var(--border);
@@ -468,7 +568,19 @@ export function generateHtmlReport(report: RunReport): string {
         <div class="meta">
           Sistema: <strong>${escapeHtml(report.systemName)}</strong> (${escapeHtml(report.systemId)}) |
           Alvo: <code>${escapeHtml(report.baseUrl)}</code><br/>
-          Execução: ${escapeHtml(report.startedAt)} | Duração total: ${escapeHtml(report.durationMs)} ms
+          Execução: ${escapeHtml(report.startedAt)} | Duração total: ${escapeHtml(report.durationMs)} ms${
+            report.discovery
+              ? `<br/>Mapa do sistema: <strong>${escapeHtml(report.discovery.pagesCount)}</strong> página(s) · <strong>${escapeHtml(
+                  report.discovery.apisCount,
+                )}</strong> API(s) · <strong>${escapeHtml(report.discovery.formsCount)}</strong> formulário(s) · <strong>${escapeHtml(
+                  report.discovery.externalScriptsCount,
+                )}</strong> script(s) externo(s)`
+              : ''
+          }${
+            report.summary.deduplicatedCount
+              ? ` | Duplicados consolidados: <strong>${escapeHtml(report.summary.deduplicatedCount)}</strong>`
+              : ''
+          }
         </div>
       </div>
       <div class="header-actions">
@@ -478,6 +590,7 @@ export function generateHtmlReport(report: RunReport): string {
     </header>
 
     <div class="grid">
+      <div class="stat-card"><div class="stat-label">Score de Maturidade</div><div class="stat-value ${scoreClass}">${escapeHtml(maturityScore)}<span style="font-size:0.9rem;color:var(--muted)">/100</span></div></div>
       <div class="stat-card"><div class="stat-label">Total de Achados</div><div class="stat-value">${escapeHtml(report.summary.total)}</div></div>
       <div class="stat-card"><div class="stat-label">Críticas</div><div class="stat-value" style="color:var(--crit)">${escapeHtml(report.summary.bySeverity.CRITICAL)}</div></div>
       <div class="stat-card"><div class="stat-label">Altas</div><div class="stat-value" style="color:var(--high)">${escapeHtml(report.summary.bySeverity.HIGH)}</div></div>
@@ -485,6 +598,13 @@ export function generateHtmlReport(report: RunReport): string {
       <div class="stat-card"><div class="stat-label">Baixas / Info</div><div class="stat-value" style="color:var(--low)">${escapeHtml(report.summary.bySeverity.LOW + report.summary.bySeverity.INFO)}</div></div>
       <div class="stat-card"><div class="stat-label">Novas / Corrigidas</div><div class="stat-value">${escapeHtml(report.summary.newCount)} / ${escapeHtml(report.summary.fixedCount)}</div></div>
     </div>
+
+    <section class="panel">
+      <h2>Matriz de Cobertura OWASP Top 10:2025</h2>
+      <div class="owasp-grid">
+        ${owaspCardsHtml}
+      </div>
+    </section>
 
     <section class="panel">
       <h2>Resumo por Bot Especialista</h2>
@@ -495,6 +615,23 @@ export function generateHtmlReport(report: RunReport): string {
         <tbody>${botsTableRows}</tbody>
       </table>
     </section>
+
+    ${
+      report.explorationSummary
+        ? `<section class="panel">
+            <h2>Cobertura de Execução (Dual-Graph)</h2>
+            <p class="meta">
+              Etapas planejadas: <strong>${escapeHtml(report.explorationSummary.totalSteps)}</strong> |
+              Executadas: <strong>${escapeHtml(report.explorationSummary.executed)}</strong> |
+              Puladas/Canceladas: <strong>${escapeHtml(report.explorationSummary.skipped)}</strong> |
+              Erros: <strong>${escapeHtml(report.explorationSummary.errors)}</strong> |
+              Transações HTTP sanitizadas ancoradas: <strong>${escapeHtml(
+                report.explorationSummary.recordedExchanges,
+              )}</strong>
+            </p>
+          </section>`
+        : ''
+    }
 
     ${fixedSection}
 
@@ -529,6 +666,12 @@ export function generateHtmlReport(report: RunReport): string {
             <option value="BASELINE">Baseline</option>
           </select>
         </label>
+        <label>OWASP 2025:
+          <select id="filter-owasp">
+            <option value="ALL">Todas</option>
+            ${owaspFilterOptions}
+          </select>
+        </label>
         <button class="filter-btn" type="button" onclick="resetFilters()">Limpar filtros</button>
       </div>
 
@@ -546,35 +689,49 @@ export function generateHtmlReport(report: RunReport): string {
     const sevEl = document.getElementById('filter-severity');
     const botEl = document.getElementById('filter-bot');
     const diffEl = document.getElementById('filter-diff');
+    const owaspEl = document.getElementById('filter-owasp');
 
     function applyFilters() {
       const s = sevEl.value;
       const b = botEl.value;
       const d = diffEl.value;
+      const o = owaspEl.value;
       document.querySelectorAll('.finding-card').forEach((card) => {
         const matchS = s === 'ALL' || card.dataset.severity === s;
         const matchB = b === 'ALL' || card.dataset.bot === b;
         const matchD = d === 'ALL' || card.dataset.diff === d;
-        card.style.display = matchS && matchB && matchD ? '' : 'none';
+        const matchO = o === 'ALL' || card.dataset.owasp === o;
+        card.style.display = matchS && matchB && matchD && matchO ? '' : 'none';
       });
+    }
+
+    function filterByOwasp(code) {
+      if (!owaspEl) return;
+      owaspEl.value = owaspEl.value === code ? 'ALL' : code;
+      applyFilters();
+      const listEl = document.getElementById('findings-list');
+      if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     function resetFilters() {
       sevEl.value = 'ALL';
       botEl.value = 'ALL';
       diffEl.value = 'ALL';
+      owaspEl.value = 'ALL';
       applyFilters();
     }
 
     sevEl.addEventListener('change', applyFilters);
     botEl.addEventListener('change', applyFilters);
     diffEl.addEventListener('change', applyFilters);
+    owaspEl.addEventListener('change', applyFilters);
 
     (function initFromQuery() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('sev')) sevEl.value = params.get('sev');
       if (params.get('bot')) botEl.value = params.get('bot');
       if (params.get('diff')) diffEl.value = params.get('diff');
+      if (params.get('owasp')) owaspEl.value = params.get('owasp');
       applyFilters();
       if (params.get('expand') === '1') {
         document.querySelectorAll('.finding-card').forEach((card) => {
@@ -615,6 +772,7 @@ export function generateHtmlReport(report: RunReport): string {
           sev: sevEl.value,
           bot: botEl.value,
           diff: diffEl.value,
+          owasp: owaspEl.value,
         });
         const pdfUrl = window.location.pathname.replace(/report\.html$/i, 'report.pdf') + '?' + qs.toString();
         const res = await fetch(pdfUrl);

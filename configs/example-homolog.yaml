@@ -30,6 +30,8 @@ failOnHigh: false
 auth:
   enabled: true
   loginPath: /login
+  # Opcional: usado pelo Bot de Segurança para verificar se a sessão é invalidada após logout
+  logoutPath: /logout
   usernameSelector: 'input[name="email"], input[name="username"]'
   passwordSelector: 'input[type="password"]'
   submitSelector: 'button[type="submit"]'

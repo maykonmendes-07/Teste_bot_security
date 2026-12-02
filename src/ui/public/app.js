@@ -50,6 +50,88 @@
   let systemIdEditedManually = false;
   let allowedHostsEditedManually = false;
   let lastAutoHost = '';
+  let activeJobId = null;
+
+  // --- Human-in-the-Loop Controls (Approval Gate & Cancel injected safely via DOM API) ---
+  const approvalCheckbox = document.createElement('input');
+  approvalCheckbox.type = 'checkbox';
+  approvalCheckbox.id = 'approvalModeCheck';
+  const approvalLabel = document.createElement('label');
+  approvalLabel.style.cssText = 'display:inline-flex;align-items:center;gap:8px;margin-top:8px;font-size:0.9rem;cursor:pointer;';
+  approvalLabel.append(approvalCheckbox, document.createTextNode('Pedir minha aprovação antes de Caos e Estresse'));
+  if (headedModeEl && headedModeEl.parentElement) {
+    headedModeEl.parentElement.insertAdjacentElement('afterend', approvalLabel);
+  }
+
+  const cancelRunBtn = document.createElement('button');
+  cancelRunBtn.type = 'button';
+  cancelRunBtn.id = 'cancelRunBtn';
+  cancelRunBtn.className = 'btn btn-small';
+  cancelRunBtn.textContent = 'Cancelar execução';
+  cancelRunBtn.hidden = true;
+  cancelRunBtn.style.cssText = 'margin-left:8px;background:#991b1b;color:#fff;border:1px solid #dc2626;';
+  if (runStatusBadgeEl && runStatusBadgeEl.parentElement) {
+    runStatusBadgeEl.parentElement.append(cancelRunBtn);
+  }
+
+  const approvalBox = document.createElement('div');
+  approvalBox.id = 'approvalBox';
+  approvalBox.hidden = true;
+  approvalBox.style.cssText = 'margin:10px 0;padding:12px 14px;border-radius:10px;border:1px solid #eab308;background:rgba(234,179,8,0.14);';
+  const approvalTitleEl = document.createElement('div');
+  approvalTitleEl.style.cssText = 'font-weight:700;margin-bottom:4px;';
+  const approvalDetailsEl = document.createElement('div');
+  approvalDetailsEl.style.cssText = 'font-size:0.85rem;margin-bottom:10px;opacity:0.9;';
+  const approvalActionsEl = document.createElement('div');
+  approvalActionsEl.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  const approveStepBtn = document.createElement('button');
+  approveStepBtn.type = 'button';
+  approveStepBtn.className = 'btn btn-small';
+  approveStepBtn.textContent = 'Aprovar etapa';
+  const skipStepBtn = document.createElement('button');
+  skipStepBtn.type = 'button';
+  skipStepBtn.className = 'btn btn-small';
+  skipStepBtn.textContent = 'Pular etapa';
+  approvalActionsEl.append(approveStepBtn, skipStepBtn);
+  approvalBox.append(approvalTitleEl, approvalDetailsEl, approvalActionsEl);
+  if (liveLogsEl && liveLogsEl.parentElement) {
+    liveLogsEl.parentElement.insertBefore(approvalBox, liveLogsEl);
+  }
+
+  async function sendDecision(action) {
+    if (!activeJobId) return;
+    approveStepBtn.disabled = true;
+    skipStepBtn.disabled = true;
+    try {
+      await fetch(`/api/runs/${encodeURIComponent(activeJobId)}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      approvalBox.hidden = true;
+      setStatusPill('running', 'Executando...');
+    } finally {
+      approveStepBtn.disabled = false;
+      skipStepBtn.disabled = false;
+    }
+  }
+
+  approveStepBtn.addEventListener('click', () => sendDecision('approve'));
+  skipStepBtn.addEventListener('click', () => sendDecision('skip'));
+
+  cancelRunBtn.addEventListener('click', async () => {
+    if (!activeJobId) return;
+    cancelRunBtn.disabled = true;
+    try {
+      await fetch(`/api/runs/${encodeURIComponent(activeJobId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+    } catch {
+      // ignore
+    }
+  });
 
   // --- Accessible Validation & Live Announcer (per Modern Web Guidance) ---
   const announcer = document.createElement('div');
@@ -274,6 +356,7 @@
       protectedRoutes: linesToArray(protectedRoutesEl.value),
       bots,
       headed: headedModeEl.checked,
+      approvalMode: approvalCheckbox.checked ? 'ask-before-heavy' : 'auto',
       stress: {
         virtualUsers: vus,
         durationSeconds: secs,
@@ -374,7 +457,11 @@
         tdSys.textContent = `${item.systemName || item.systemId} (${item.runId})`;
 
         const tdStatus = document.createElement('td');
-        tdStatus.textContent = item.overallStatus || '-';
+        const scoreSuffix =
+          typeof item.summary?.maturityScore === 'number'
+            ? ` (${item.summary.maturityScore}/100)`
+            : '';
+        tdStatus.textContent = `${item.overallStatus || '-'}${scoreSuffix}`;
 
         const tdTotal = document.createElement('td');
         tdTotal.textContent = String(item.summary?.total ?? 0);
@@ -442,7 +529,9 @@
 
   function renderSummary(summary, reportUrl) {
     if (!summary) return;
-    document.getElementById('sumOverall').textContent = summary.overallStatus || '-';
+    const scorePart =
+      typeof summary.maturityScore === 'number' ? ` · Score ${summary.maturityScore}/100` : '';
+    document.getElementById('sumOverall').textContent = `${summary.overallStatus || '-'}${scorePart}`;
     document.getElementById('sumCrit').textContent = String(summary.bySeverity?.CRITICAL ?? 0);
     document.getElementById('sumHigh').textContent = String(summary.bySeverity?.HIGH ?? 0);
     document.getElementById('sumMed').textContent = String(summary.bySeverity?.MEDIUM ?? 0);
@@ -499,6 +588,10 @@
       }
 
       const jobId = data.jobId;
+      activeJobId = jobId;
+      cancelRunBtn.hidden = false;
+      cancelRunBtn.disabled = false;
+      approvalBox.hidden = true;
       const es = new EventSource(`/api/runs/${encodeURIComponent(jobId)}/stream`);
 
       es.addEventListener('log', (evt) => {
@@ -507,12 +600,33 @@
         liveLogsEl.scrollTop = liveLogsEl.scrollHeight;
       });
 
+      es.addEventListener('approval_required', (evt) => {
+        const req = JSON.parse(evt.data);
+        approvalTitleEl.textContent = req.title || `Aprovar etapa (${req.bot})?`;
+        approvalDetailsEl.textContent = req.details || '';
+        approvalBox.hidden = false;
+        setStatusPill('running', 'Aguardando aprovação...');
+      });
+
+      es.addEventListener('approval_resolved', () => {
+        approvalBox.hidden = true;
+        setStatusPill('running', 'Executando...');
+      });
+
       es.addEventListener('done', async (evt) => {
         es.close();
+        activeJobId = null;
+        cancelRunBtn.hidden = true;
+        approvalBox.hidden = true;
         const doneData = JSON.parse(evt.data);
-        if (doneData.status === 'completed') {
-          setStatusPill('ok', 'Concluído');
-          renderSummary(doneData.summary, doneData.reportUrl);
+        if (doneData.status === 'completed' || doneData.status === 'cancelled') {
+          setStatusPill(
+            doneData.status === 'cancelled' ? 'fail' : 'ok',
+            doneData.status === 'cancelled' ? 'Cancelado' : 'Concluído',
+          );
+          if (doneData.summary) {
+            renderSummary(doneData.summary, doneData.reportUrl);
+          }
           await loadReports();
         } else {
           setStatusPill('fail', 'Falhou');
@@ -527,11 +641,22 @@
         const pollRes = await fetch(`/api/runs/${encodeURIComponent(jobId)}`);
         const snap = await pollRes.json();
         liveLogsEl.textContent = (snap.logs || []).join('\n');
-        if (snap.status === 'completed') {
-          setStatusPill('ok', 'Concluído');
-          renderSummary(snap.summary, snap.reportUrl);
+        if (snap.status === 'completed' || snap.status === 'cancelled') {
+          activeJobId = null;
+          cancelRunBtn.hidden = true;
+          approvalBox.hidden = true;
+          setStatusPill(
+            snap.status === 'cancelled' ? 'fail' : 'ok',
+            snap.status === 'cancelled' ? 'Cancelado' : 'Concluído',
+          );
+          if (snap.summary) {
+            renderSummary(snap.summary, snap.reportUrl);
+          }
           await loadReports();
         } else if (snap.status === 'failed') {
+          activeJobId = null;
+          cancelRunBtn.hidden = true;
+          approvalBox.hidden = true;
           setStatusPill('fail', 'Falhou');
           showBanner('err', snap.error || 'Erro durante a execução.');
         }

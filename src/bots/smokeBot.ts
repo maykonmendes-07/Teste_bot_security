@@ -1,6 +1,8 @@
 import { createAuthenticatedContext } from '../core/auth.js';
 import { isHostAllowed } from '../core/guardrail.js';
 import { sanitizeHeaders, sanitizeText } from '../core/sanitizer.js';
+import { extractQueryParamNames, recordDiscoveredApi, recordDiscoveredUrl } from '../core/siteGraph.js';
+import { recordTrafficExchange } from '../core/trafficRecorder.js';
 import type { BotExecutionContext, BotRunResult, Finding } from '../types.js';
 import { buildFinding, captureScreenshot, isDestructiveText, isRouteExcluded } from './botUtils.js';
 
@@ -16,12 +18,15 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
   const visited = new Set<string>();
   const queued = new Set<string>(queue);
 
-  const context = await createAuthenticatedContext(browser, config);
+  const context = await createAuthenticatedContext(browser, config, undefined, {
+    cache: sharedState.authStateCache,
+  });
 
   try {
     while (queue.length > 0 && visited.size < smokeConfig.maxPages) {
+      if (ctx.signal?.aborted) break;
       const targetUrl = queue.shift()!;
-      if (visited.has(targetUrl) || isRouteExcluded(targetUrl, config.excludeRoutes)) {
+      if (visited.has(targetUrl) || isRouteExcluded(targetUrl, config.excludeRoutes, config.denyPatterns)) {
         continue;
       }
 
@@ -43,6 +48,8 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
           buildFinding({
             bot: 'smoke',
             category: 'Erro na Tela',
+            owasp2025: 'A10:2025',
+            ruleId: 'SMOKE-A10-PAGEERROR',
             severity: 'HIGH',
             title: 'A página apresentou um erro interno ao funcionar',
             technicalTitle: 'Exceção JavaScript não tratada (pageerror)',
@@ -95,6 +102,8 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
         const headers = sanitizeHeaders(response.headers());
         let bodySnippet: string | undefined;
         const contentType = response.headers()['content-type'] ?? '';
+        const req = response.request();
+        const resourceType = req.resourceType();
         const shouldInspectBody =
           resOrigin === baseOrigin &&
           (status >= 500 || contentType.includes('text/html') || contentType.includes('application/json'));
@@ -108,12 +117,41 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
           }
         }
 
+        if (resOrigin === baseOrigin) {
+          recordDiscoveredUrl(sharedState.siteGraph, resUrl);
+          sharedState.noiseGovernor?.recordResponseStatus(status);
+          if (
+            resourceType === 'xhr' ||
+            resourceType === 'fetch' ||
+            contentType.toLowerCase().includes('application/json')
+          ) {
+            const parsedResUrl = new URL(resUrl);
+            recordDiscoveredApi(sharedState.siteGraph, {
+              url: `${parsedResUrl.origin}${parsedResUrl.pathname}`,
+              pathname: parsedResUrl.pathname,
+              method: req.method().toUpperCase(),
+              status,
+              contentType: contentType.toLowerCase(),
+              queryParams: extractQueryParamNames(resUrl),
+              authContext:
+                config.auth?.enabled && config.auth.profiles.length > 0 ? 'authenticated' : 'unauthenticated',
+            });
+          }
+          recordTrafficExchange(sharedState.trafficExchanges, {
+            method: req.method().toUpperCase(),
+            url: resUrl,
+            status,
+            responseHeaders: headers,
+            bodySnippet,
+          });
+        }
+
         sharedState.capturedResponses.push({
           url: resUrl,
           status,
           headers,
           bodySnippet,
-          isDocument: response.request().resourceType() === 'document',
+          isDocument: resourceType === 'document',
         });
 
         if (resOrigin !== baseOrigin) {
@@ -125,6 +163,8 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
             buildFinding({
               bot: 'smoke',
               category: 'Falha do Sistema',
+              owasp2025: 'A10:2025',
+              ruleId: 'SMOKE-A10-HTTP5XX',
               severity: 'CRITICAL',
               title: 'O servidor falhou ao responder a uma ação da página',
               technicalTitle: `Resposta HTTP ${status} no servidor (erro 5xx)`,
@@ -195,6 +235,7 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
       page.on('requestfailed', onRequestFailed);
 
       try {
+        await sharedState.noiseGovernor?.beforeRequest(ctx.signal);
         const navStart = Date.now();
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
         await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
@@ -266,6 +307,8 @@ export async function runSmokeBot(ctx: BotExecutionContext): Promise<BotRunResul
             buildFinding({
               bot: 'smoke',
               category: 'Erro na Tela',
+              owasp2025: 'A10:2025',
+              ruleId: 'SMOKE-A10-VISIBLE-ERROR',
               severity: 'HIGH',
               title: 'A página exibiu uma mensagem de erro inesperada na tela',
               technicalTitle: 'Texto de erro visível no DOM',

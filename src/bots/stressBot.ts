@@ -104,13 +104,23 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
   const concurrentBrowserTabs = Math.max(1, Math.min(5, stressCfg.concurrentBrowserTabs));
 
   const baseOrigin = new URL(config.baseUrl).origin;
-  const rawRoutes = stressCfg.routes && stressCfg.routes.length > 0 ? stressCfg.routes : config.routes;
+  const discoveredApiRoutes =
+    !stressCfg.routes || stressCfg.routes.length === 0
+      ? ctx.sharedState.siteGraph.apiEndpoints
+          .filter((ep) => ep.method === 'GET')
+          .slice(0, 3)
+          .map((ep) => ep.pathname)
+      : [];
+  const rawRoutes =
+    stressCfg.routes && stressCfg.routes.length > 0
+      ? stressCfg.routes
+      : [...config.routes, ...discoveredApiRoutes];
   const targetUrls = Array.from(
     new Set(
       rawRoutes
         .map((r) => new URL(r, config.baseUrl).toString())
         .filter((u) => {
-          if (isRouteExcluded(u, config.excludeRoutes)) return false;
+          if (isRouteExcluded(u, config.excludeRoutes, config.denyPatterns)) return false;
           const parsed = new URL(u);
           return parsed.origin === baseOrigin && isHostAllowed(parsed.hostname, config.allowedHosts);
         }),
@@ -124,7 +134,9 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
   // Extract session cookie header in memory if authentication is enabled
   let cookieHeader = '';
   if (config.auth?.enabled && config.auth.profiles.length > 0) {
-    const authCtx = await createAuthenticatedContext(browser, config);
+    const authCtx = await createAuthenticatedContext(browser, config, undefined, {
+      cache: ctx.sharedState.authStateCache,
+    });
     try {
       const cookies = await authCtx.cookies();
       cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
@@ -135,6 +147,10 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
 
   // Phase 1: Concurrent HTTP Load Pool with Circuit Breaker
   const latenciesMs: number[] = [];
+  const routeStats = new Map<string, { latencies: number[]; errors: number }>();
+  for (const u of targetUrls) {
+    routeStats.set(u, { latencies: [], errors: 0 });
+  }
   const counts: StressCounts = { ok: 0, clientErr: 0, serverErr: 0, timeouts: 0 };
   const sampleErrors: string[] = [];
   let issued = 0;
@@ -156,6 +172,7 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
       }
 
       const targetUrl = targetUrls[reqIndex % targetUrls.length];
+      const rStat = routeStats.get(targetUrl);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
       const t0 = performance.now();
@@ -168,9 +185,11 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
         });
         const elapsed = performance.now() - t0;
         latenciesMs.push(elapsed);
+        rStat?.latencies.push(elapsed);
 
         if (res.status >= 500) {
           counts.serverErr++;
+          if (rStat) rStat.errors++;
           if (sampleErrors.length < 5) {
             sampleErrors.push(`HTTP ${res.status} em ${targetUrl}`);
           }
@@ -184,7 +203,9 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
       } catch (err) {
         const elapsed = performance.now() - t0;
         latenciesMs.push(elapsed);
+        rStat?.latencies.push(elapsed);
         counts.timeouts++;
+        if (rStat) rStat.errors++;
         if (sampleErrors.length < 5) {
           const msg = err instanceof Error ? err.message : String(err);
           sampleErrors.push(`Timeout/falha em ${targetUrl}: ${msg}`);
@@ -207,10 +228,35 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
   const phase1DurationMs = Math.max(1, Math.round(performance.now() - phase1Start));
   const metrics = computeStressMetrics(latenciesMs, counts, phase1DurationMs);
 
+  const routeBreakdown: Record<
+    string,
+    { requests: number; errors: number; avgMs: number; p95Ms: number }
+  > = {};
+  for (const [u, st] of routeStats.entries()) {
+    const sortedRoute = [...st.latencies].sort((a, b) => a - b);
+    const sumRoute = st.latencies.reduce((acc, v) => acc + v, 0);
+    const avgRoute = st.latencies.length > 0 ? Math.round((sumRoute / st.latencies.length) * 10) / 10 : 0;
+    const p95Route = calculatePercentile(sortedRoute, 95);
+    let label = u;
+    try {
+      label = new URL(u).pathname;
+    } catch {
+      // keep u
+    }
+    routeBreakdown[label] = {
+      requests: st.latencies.length,
+      errors: st.errors,
+      avgMs: avgRoute,
+      p95Ms: p95Route,
+    };
+  }
+
   // Phase 2: Concurrent Browser Tabs Render Check
   const tabErrors: string[] = [];
   let tabScreenshot: string | undefined;
-  const tabCtx = await createAuthenticatedContext(browser, config);
+  const tabCtx = await createAuthenticatedContext(browser, config, undefined, {
+    cache: ctx.sharedState.authStateCache,
+  });
   try {
     const primaryTabUrl = targetUrls[0];
     const pages = await Promise.all(
@@ -257,6 +303,8 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
       buildFinding({
         bot: 'stress',
         category: 'Estabilidade sob Carga',
+        owasp2025: 'A10:2025',
+        ruleId: 'STRESS-A10-ERROR-RATE',
         severity: 'CRITICAL',
         title: `O sistema apresentou falhas sob carga com vários usuários ao mesmo tempo (${metrics.errorRatePct}% de erros)`,
         technicalTitle: 'Taxa de erro sob carga acima do limite permitido',
@@ -300,7 +348,7 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
           `Executar ${virtualUsers} acessos simultâneos`,
           `Medir tempo de resposta P95 (${metrics.p95Ms} ms vs limite ${stressCfg.p95ThresholdMs} ms)`,
         ],
-        evidence: { metrics, p95ThresholdMs: stressCfg.p95ThresholdMs, routes: targetUrls },
+        evidence: { metrics, p95ThresholdMs: stressCfg.p95ThresholdMs, routes: targetUrls, routeBreakdown },
       }),
     );
   }
@@ -336,6 +384,8 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
       buildFinding({
         bot: 'stress',
         category: 'Navegador Simultâneo',
+        owasp2025: 'A10:2025',
+        ruleId: 'STRESS-A10-CONCURRENT-TABS',
         severity: 'HIGH',
         title: `Abrir ${concurrentBrowserTabs} abas ao mesmo tempo causou erros na página`,
         technicalTitle: 'Falha ao renderizar abas simultâneas no navegador',
@@ -378,6 +428,7 @@ export async function runStressBot(ctx: BotExecutionContext): Promise<BotRunResu
         counts,
         metrics,
         routes: targetUrls,
+        routeBreakdown,
       },
     }),
   );

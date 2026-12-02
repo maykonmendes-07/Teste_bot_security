@@ -3,11 +3,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { findSensitiveRedirectOrUrlParams } from '../src/bots/securityRules/a01AccessControl.js';
+import { analyzeCspHeader } from '../src/bots/securityRules/a02Misconfiguration.js';
+import { detectOutdatedFrontendLibraries, inspectJwtAlgorithm } from '../src/bots/securityRules/a03a08SupplyChainIntegrity.js';
+import { evaluateTlsCertStatus, findSensitiveQueryParams } from '../src/bots/securityRules/a04Crypto.js';
+import { detectDatabaseOrParserError } from '../src/bots/securityRules/a05InjectionHygiene.js';
+import { detectSensitiveFileExposure } from '../src/bots/securityRules/a06InsecureDesign.js';
+import { hasCorrelationHeader } from '../src/bots/securityRules/a09LoggingAlerting.js';
 import { calculatePercentile, computeStressMetrics } from '../src/bots/stressBot.js';
 import { isValidDockerImage } from '../src/bots/zapRunner.js';
 import { interpolateEnvVars, loadTargetConfig } from '../src/core/config.js';
-import { assertAllowedTarget, isHostAllowed } from '../src/core/guardrail.js';
+import { correlateAndDeduplicateFindings } from '../src/core/correlator.js';
+import {
+  createEmptyExplorationGraph,
+  recordExplorationNode,
+  summarizeExplorationGraph,
+} from '../src/core/explorationGraph.js';
+import { assertAllowedTarget, isHostAllowed, isPathDenied } from '../src/core/guardrail.js';
+import { createNoiseGovernor } from '../src/core/noiseGovernor.js';
 import { sanitizeEvidence, sanitizeHeaders, sanitizeText } from '../src/core/sanitizer.js';
+import { classifyFieldSemantics, computeOwaspAndMaturity } from '../src/core/siteGraph.js';
+import { findBestExchangeIdForFinding, recordTrafficExchange } from '../src/core/trafficRecorder.js';
 import { applyDiffAgainstPrevious, computeFingerprint } from '../src/reporting/diffHelper.js';
 import { generateHtmlReport } from '../src/reporting/htmlReporter.js';
 import { generateMarkdownReport } from '../src/reporting/markdownReporter.js';
@@ -194,6 +210,8 @@ test('htmlReporter e markdownReporter: exibem título simples, subtítulo técni
         fingerprint: 'abc123',
         bot: 'security',
         category: 'Proteção da Página',
+        owasp2025: 'A02:2025',
+        ruleId: 'SEC-A02-NO-CSP',
         severity: 'MEDIUM',
         title: 'O site não bloqueia scripts não autorizados na página',
         technicalTitle: 'Ausência do header Content-Security-Policy <CSP>',
@@ -222,9 +240,225 @@ test('htmlReporter e markdownReporter: exibem título simples, subtítulo técni
   assert.equal(html.includes('@media print'), true);
   assert.equal(html.includes('background: #ffffff !important;'), true);
   assert.equal(html.includes('.diff-BASELINE { background: #e0f2fe !important; color: #075985 !important; }'), true);
+  assert.equal(html.includes('Score de Maturidade'), true);
+  assert.equal(html.includes('Matriz de Cobertura OWASP Top 10:2025'), true);
+  assert.equal(html.includes('id="filter-owasp"'), true);
+  assert.equal(html.includes('.owasp-card {'), true);
+  assert.equal(html.includes('class="badge owasp-badge">A02:2025</span>'), true);
 
   const md = generateMarkdownReport(report);
   assert.equal(md.includes('**Como um invasor poderia aproveitar:**'), true);
+  assert.equal(md.includes('## Matriz OWASP Top 10:2025'), true);
+  assert.equal(md.includes('**Score de Maturidade:**'), true);
+});
+
+test('siteGraph & securityRules helpers: semântica de campos, maturidade/OWASP 2025, CSP, TLS e parâmetros sensíveis', () => {
+  assert.equal(classifyFieldSemantics({ name: 'cpf_usuario', type: 'text' }), 'cpf_cnpj');
+  assert.equal(classifyFieldSemantics({ placeholder: 'Seu WhatsApp', type: 'text' }), 'phone');
+  assert.equal(classifyFieldSemantics({ label: 'Valor da Compra', type: 'text' }), 'currency');
+  assert.equal(classifyFieldSemantics({ type: 'email', name: 'contato' }), 'email');
+  assert.equal(classifyFieldSemantics({ name: 'data_nascimento', type: 'text' }), 'date');
+  assert.equal(classifyFieldSemantics({ name: 'redirect_url', type: 'text' }), 'url');
+  assert.equal(classifyFieldSemantics({ type: 'search', id: 'q' }), 'search');
+  assert.equal(classifyFieldSemantics({ type: 'password', name: 'pass' }), 'password');
+  assert.equal(classifyFieldSemantics({ tagName: 'textarea', name: 'observacoes' }), 'textarea');
+
+  const sampleFindings: Finding[] = [
+    {
+      id: '1',
+      fingerprint: 'a',
+      bot: 'security',
+      category: 'Acesso',
+      owasp2025: 'A01:2025',
+      severity: 'CRITICAL',
+      title: 'Critico',
+      description: 'Desc',
+      url: 'http://localhost/',
+      recommendation: 'Fix',
+      timestamp: '',
+    },
+    {
+      id: '2',
+      fingerprint: 'b',
+      bot: 'security',
+      category: 'Config',
+      owasp2025: 'A02:2025',
+      severity: 'MEDIUM',
+      title: 'Medio',
+      description: 'Desc',
+      url: 'http://localhost/',
+      recommendation: 'Fix',
+      timestamp: '',
+    },
+  ];
+  const { maturityScore, owaspSummary } = computeOwaspAndMaturity(sampleFindings);
+  assert.equal(maturityScore, 76);
+  assert.equal(owaspSummary['A01:2025'].count, 1);
+  assert.equal(owaspSummary['A01:2025'].maxSeverity, 'CRITICAL');
+  assert.equal(owaspSummary['A02:2025'].count, 1);
+  assert.equal(owaspSummary['A02:2025'].maxSeverity, 'MEDIUM');
+  assert.equal(owaspSummary['A04:2025'].count, 0);
+  assert.equal(owaspSummary['A04:2025'].maxSeverity, null);
+
+  assert.equal(analyzeCspHeader("default-src 'self'; script-src 'self' 'unsafe-inline' *").length >= 2, true);
+  assert.equal(analyzeCspHeader("default-src 'self'; script-src 'self'; object-src 'none'").length, 0);
+
+  const now = Date.UTC(2026, 11, 1);
+  assert.equal(evaluateTlsCertStatus('2026-11-01T00:00:00Z', true, undefined, now).issue, 'expired');
+  assert.equal(evaluateTlsCertStatus('2026-12-10T00:00:00Z', true, undefined, now).issue, 'expiring_soon');
+  assert.equal(evaluateTlsCertStatus('2027-06-01T00:00:00Z', false, 'DEPTH_ZERO_SELF_SIGNED_CERT', now).issue, 'untrusted');
+  assert.equal(evaluateTlsCertStatus('2027-06-01T00:00:00Z', true, undefined, now).issue, null);
+
+  assert.deepEqual(findSensitiveRedirectOrUrlParams(['page', 'redirect', 'callback', 'nome']), ['redirect', 'callback']);
+  const queryHits = findSensitiveQueryParams([
+    'https://homolog.local/auth?token=abc&ok=1',
+    'https://homolog.local/busca?q=teste',
+  ]);
+  assert.equal(queryHits.length, 1);
+  assert.deepEqual(queryHits[0].params, ['token']);
+});
+
+test('Fases 3 e 4 helpers: bibliotecas antigas, JWT alg:none, SQL error, arquivos sensíveis, correlação e deduplicação', () => {
+  const outdated = detectOutdatedFrontendLibraries([
+    'https://cdn.example/jquery-3.4.1.min.js',
+    'https://cdn.example/bootstrap-3.3.7.min.js',
+    'https://cdn.example/lodash-4.17.15.js',
+    'https://cdn.example/jquery-3.7.1.min.js',
+  ]);
+  assert.equal(outdated.length, 3);
+  assert.equal(outdated.some((h) => h.library === 'jQuery' && h.version === '3.4.1'), true);
+  assert.equal(outdated.some((h) => h.version === '3.7.1'), false);
+
+  const b64None = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const b64Hs = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const b64Payload = Buffer.from(JSON.stringify({ sub: '1' })).toString('base64url');
+  assert.equal(inspectJwtAlgorithm(`${b64None}.${b64Payload}.sig`).insecureAlg, true);
+  assert.equal(inspectJwtAlgorithm(`${b64Hs}.${b64Payload}.sig`).insecureAlg, false);
+  assert.equal(inspectJwtAlgorithm('not-a-jwt').isJwt, false);
+
+  assert.ok(detectDatabaseOrParserError('SQLSTATE[42000]: Syntax error near "x"'));
+  assert.ok(detectDatabaseOrParserError('PG::SyntaxError: ERROR'));
+  assert.equal(detectDatabaseOrParserError('Cadastro salvo com sucesso'), null);
+
+  assert.ok(detectSensitiveFileExposure('/.env', 200, 'text/plain', 'DB_PASS=secret\nAPP_ENV=homolog'));
+  assert.equal(detectSensitiveFileExposure('/.env', 200, 'text/html', '<html><body>SPA</body></html>'), null);
+  assert.ok(detectSensitiveFileExposure('/.git/HEAD', 200, 'text/plain', 'ref: refs/heads/main'));
+  assert.equal(detectSensitiveFileExposure('/.git/HEAD', 200, 'text/html', '<!DOCTYPE html>'), null);
+
+  assert.equal(hasCorrelationHeader({ 'x-request-id': 'req-123' }), true);
+  assert.equal(hasCorrelationHeader({ 'content-type': 'application/json' }), false);
+
+  const dupA: Finding = {
+    id: '1',
+    fingerprint: '',
+    bot: 'security',
+    category: 'Erro',
+    ruleId: 'SEC-A10-STACK-TRACE',
+    severity: 'HIGH',
+    title: 'Stack trace',
+    description: 'd',
+    url: 'http://localhost:4173/cadastro/',
+    recommendation: 'r',
+    timestamp: '',
+  };
+  const dupB: Finding = { ...dupA, id: '2', screenshot: 'screenshots/err.png' };
+  const err500: Finding = {
+    ...dupA,
+    id: '3',
+    bot: 'chaos',
+    category: 'Formulários',
+    ruleId: 'CHAOS-A10-FORM-5XX',
+    severity: 'CRITICAL',
+    title: 'Falha 500',
+    url: 'http://localhost:4173/cadastro',
+  };
+
+  const correlated = correlateAndDeduplicateFindings([dupA, dupB, err500]);
+  assert.equal(correlated.deduplicatedCount, 1);
+  assert.equal(correlated.findings.length, 2);
+  const keptStack = correlated.findings.find((f) => f.ruleId === 'SEC-A10-STACK-TRACE');
+  assert.equal(keptStack?.screenshot, 'screenshots/err.png');
+  assert.equal((keptStack?.evidence?.relatedRules as string[])?.includes('CHAOS-A10-FORM-5XX'), true);
+});
+
+test('Fases A, B e C helpers: Dual-Graph, TrafficRecorder sanitizado, NoiseGovernor e Guardrail reforçado', async () => {
+  // Guardrail blocks broad public TLD wildcards while allowing explicit homolog wildcards
+  assert.throws(() => assertAllowedTarget('https://portal.gov.br', ['*.gov.br']), /proibido/i);
+  assert.throws(() => assertAllowedTarget('https://app.com.br', ['*.com.br']), /proibido/i);
+  assert.equal(isHostAllowed('app.homolog.empresa.com.br', ['*.homolog.empresa.com.br']), true);
+  assert.equal(isPathDenied('http://localhost:4173/admin/export-all', ['/admin/*']), true);
+  assert.equal(isPathDenied('http://localhost:4173/cadastro', ['/admin/*']), false);
+
+  // ExplorationGraph & TrafficRecorder sanitizado + anchor lookup
+  const expGraph = createEmptyExplorationGraph();
+  recordExplorationNode(expGraph, {
+    phase: 'smoke',
+    target: 'http://localhost:4173',
+    action: 'Smoke test',
+    status: 'executed',
+    durationMs: 120,
+    findingsCount: 1,
+  });
+  recordExplorationNode(expGraph, {
+    phase: 'chaos',
+    target: 'http://localhost:4173',
+    action: 'Chaos test',
+    status: 'skipped',
+    durationMs: 0,
+    findingsCount: 0,
+    reason: 'Pulado pelo operador',
+  });
+
+  const exchanges: import('../src/types.js').TrafficExchangeRecord[] = [];
+  const exId = recordTrafficExchange(exchanges, {
+    method: 'POST',
+    url: 'http://localhost:4173/cadastro?senha=secret123',
+    status: 500,
+    requestHeaders: { Cookie: 'session_id=xyz' },
+    responseHeaders: { 'content-type': 'text/plain', 'set-cookie': 'a=b' },
+    bodySnippet: 'Erro com Bearer abc.def.ghi',
+  });
+  assert.equal(exId, 'ex-0001');
+  assert.equal(exchanges[0].url.includes('secret123'), false);
+  assert.equal(exchanges[0].requestHeaders?.Cookie, '[REDACTED]');
+  assert.equal(exchanges[0].bodySnippet?.includes('abc.def.ghi'), false);
+
+  const summary = summarizeExplorationGraph(expGraph, exchanges.length);
+  assert.equal(summary.totalSteps, 2);
+  assert.equal(summary.executed, 1);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.recordedExchanges, 1);
+
+  const matchedAnchor = findBestExchangeIdForFinding(
+    {
+      id: 'f1',
+      fingerprint: '',
+      bot: 'chaos',
+      category: 'Formulários',
+      ruleId: 'CHAOS-A10-FORM-5XX',
+      severity: 'CRITICAL',
+      title: 'Falha 500',
+      description: 'd',
+      url: 'http://localhost:4173/cadastro',
+      recommendation: 'r',
+      timestamp: '',
+    },
+    exchanges,
+  );
+  assert.equal(matchedAnchor, 'ex-0001');
+
+  // NoiseGovernor: backoff on 429/503, maxTotalRequestsPerRun & AbortSignal
+  const gov = createNoiseGovernor({ maxTotalRequestsPerRun: 2, backoffOn429Or503: true });
+  await gov.beforeRequest();
+  gov.recordResponseStatus(429);
+  assert.equal(gov.getStats().backoffHits, 1);
+  assert.equal(gov.getStats().currentBackoffMs, 200);
+  await gov.beforeRequest();
+  await assert.rejects(() => gov.beforeRequest(), /Limite máximo/i);
+
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  await assert.rejects(() => gov.beforeRequest(abortCtrl.signal), /cancelada/i);
 });
 
 test('stressBot helpers: calcula percentis, taxa de erro, degradação e rejeita limites acima do teto', () => {

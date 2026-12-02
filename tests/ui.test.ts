@@ -109,6 +109,40 @@ test('ui server: serve interface, favicon, pattern /v válido, configs/relatóri
 
     const traversalRes = await fetch(`${baseUrl}/reports/..%2F..%2Fpackage.json`);
     assert.equal(traversalRes.status >= 400 && traversalRes.status < 500, true);
+
+    const blockedRetest = await fetch(`${baseUrl}/api/retest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemId: 'prod-retest',
+        baseUrl: 'https://prod.empresa.com',
+        allowedHosts: ['*.homolog.empresa.com'],
+        targetPath: '/',
+        bot: 'smoke',
+      }),
+    });
+    assert.equal(blockedRetest.status, 400);
+
+    const missingCancel = await fetch(`${baseUrl}/api/runs/inexistente/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingCancel.status, 404);
+
+    const missingDecision = await fetch(`${baseUrl}/api/runs/inexistente/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve' }),
+    });
+    assert.equal(missingDecision.status, 404);
+
+    const crossOriginCancel = await fetch(`${baseUrl}/api/runs/inexistente/cancel`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(crossOriginCancel.status, 403);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
@@ -154,7 +188,7 @@ test('ui server: aceita bot stress e normaliza URL colada em allowedHosts', asyn
     assert.equal(savedYaml.includes('alice@empresa.com'), false);
     assert.equal(savedYaml.includes('superSecretPassword'), false);
 
-    // Verify on-demand PDF export endpoint
+    // Verify on-demand PDF export endpoint and /api/reports maturityScore exposure
     const pdfReportDir = path.join(tmpDir, 'reports', 'pdf-test', 'run-1');
     fs.mkdirSync(pdfReportDir, { recursive: true });
     fs.writeFileSync(
@@ -162,12 +196,30 @@ test('ui server: aceita bot stress e normaliza URL colada em allowedHosts', asyn
       '<!DOCTYPE html><html><body><h1>Relatório Teste PDF</h1></body></html>',
       'utf-8',
     );
+    fs.writeFileSync(
+      path.join(pdfReportDir, 'report.json'),
+      JSON.stringify({
+        systemId: 'pdf-test',
+        systemName: 'PDF Test',
+        runId: 'run-1',
+        startedAt: '2026-12-02T12:00:00.000Z',
+        summary: { overallStatus: 'ATENÇÃO', maturityScore: 84, total: 1 },
+      }),
+      'utf-8',
+    );
+    const reportsWithScoreRes = await fetch(`${baseUrl}/api/reports`);
+    assert.equal(reportsWithScoreRes.status, 200);
+    const reportsWithScore = (await reportsWithScoreRes.json()) as Array<{
+      systemId: string;
+      summary?: { maturityScore?: number };
+    }>;
+    assert.equal(reportsWithScore.find((r) => r.systemId === 'pdf-test')?.summary?.maturityScore, 84);
     const legacyHtmlRes = await fetch(`${baseUrl}/reports/pdf-test/run-1/report.html`);
     assert.equal(legacyHtmlRes.status, 200);
     const legacyHtml = await legacyHtmlRes.text();
     assert.equal(legacyHtml.includes('id="exportPdfBtn"'), true);
 
-    const pdfRes = await fetch(`${baseUrl}/reports/pdf-test/run-1/report.pdf`);
+    const pdfRes = await fetch(`${baseUrl}/reports/pdf-test/run-1/report.pdf?owasp=A01:2025`);
     assert.equal(pdfRes.status, 200);
     assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
     assert.match(pdfRes.headers.get('content-disposition') || '', /attachment; filename="relatorio-pdf-test-run-1\.pdf"/);

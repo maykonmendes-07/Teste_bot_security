@@ -1,3 +1,4 @@
+import { OWASP_2025_CATALOG, OWASP_2025_IDS, computeOwaspAndMaturity } from '../core/siteGraph.js';
 import type { RunReport, Severity } from '../types.js';
 
 const SEVERITY_ORDER: Record<Severity, number> = {
@@ -10,12 +11,29 @@ const SEVERITY_ORDER: Record<Severity, number> = {
 
 export function generateMarkdownReport(report: RunReport): string {
   const lines: string[] = [];
+  const computed = computeOwaspAndMaturity(report.findings);
+  const maturityScore = report.summary.maturityScore ?? computed.maturityScore;
+  const owaspSummary = report.summary.owaspSummary ?? computed.owaspSummary;
 
   lines.push(`# Relatório de QA & Segurança — ${report.systemName}`);
   lines.push('');
   lines.push(`- **ID do Sistema:** \`${report.systemId}\``);
   lines.push(`- **URL Alvo:** ${report.baseUrl}`);
   lines.push(`- **Status Geral:** **${report.summary.overallStatus}**`);
+  lines.push(`- **Score de Maturidade:** **${maturityScore}/100**`);
+  if (report.discovery) {
+    lines.push(
+      `- **Mapa do Sistema:** ${report.discovery.pagesCount} página(s) | ${report.discovery.apisCount} API(s) | ${report.discovery.formsCount} formulário(s) | ${report.discovery.externalScriptsCount} script(s) externo(s)`,
+    );
+  }
+  if (report.summary.deduplicatedCount) {
+    lines.push(`- **Ruído Consolidado:** ${report.summary.deduplicatedCount} achado(s) duplicado(s) mesclado(s)`);
+  }
+  if (report.explorationSummary) {
+    lines.push(
+      `- **Cobertura Dual-Graph:** ${report.explorationSummary.executed}/${report.explorationSummary.totalSteps} etapa(s) executada(s) | ${report.explorationSummary.recordedExchanges} transação(ões) HTTP sanitizada(s)`,
+    );
+  }
   lines.push(`- **Execução:** ${report.startedAt} (${report.durationMs} ms)`);
   lines.push('');
   lines.push('## Resumo Executivo');
@@ -32,6 +50,18 @@ export function generateMarkdownReport(report: RunReport): string {
   lines.push(
     `Regressões: **${report.summary.newCount} nova(s)** | **${report.summary.persistentCount} persistente(s)** | **${report.summary.fixedCount} corrigida(s)**`,
   );
+  lines.push('');
+  lines.push('## Matriz OWASP Top 10:2025');
+  lines.push('');
+  lines.push('| Código | Categoria | Achados | Maior Severidade |');
+  lines.push('| :--- | :--- | ---: | :--- |');
+  for (const id of OWASP_2025_IDS) {
+    const meta = OWASP_2025_CATALOG[id];
+    const slot = owaspSummary[id] ?? { count: 0, maxSeverity: null };
+    lines.push(
+      `| ${id} | ${meta.namePt} | ${slot.count} | ${slot.maxSeverity ?? 'OK (0)'} |`,
+    );
+  }
   lines.push('');
   lines.push('## Execução por Bot');
   lines.push('');
@@ -68,13 +98,18 @@ export function generateMarkdownReport(report: RunReport): string {
       if (f.technicalTitle) {
         lines.push(`> _Detalhe técnico: ${f.technicalTitle}_`);
       }
-      lines.push(`- **Bot:** ${f.bot} | **Categoria:** ${f.category} | **Status:** ${f.diffStatus ?? 'BASELINE'}`);
+      lines.push(
+        `- **Bot:** ${f.bot} | **Categoria:** ${f.category}${f.owasp2025 ? ` | **OWASP 2025:** ${f.owasp2025}` : ''} | **Status:** ${f.diffStatus ?? 'BASELINE'}`,
+      );
       lines.push(`- **O que isso significa:** ${f.description}`);
       if (f.attackerImpact) {
         lines.push(`- **Como um invasor poderia aproveitar:** ${f.attackerImpact}`);
       }
       lines.push(`- **Como resolver:** ${f.recommendation}`);
       lines.push(`- **URL:** \`${f.url}\``);
+      if (f.exchangeId) {
+        lines.push(`- **Âncora HTTP:** \`${f.exchangeId}\``);
+      }
       if (f.technicalDetails) {
         lines.push(`- **Informação técnica:** ${f.technicalDetails}`);
       }

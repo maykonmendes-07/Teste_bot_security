@@ -1,6 +1,8 @@
 import type { Browser, BrowserContext } from 'playwright';
 import type { AuthProfile, TargetConfig } from '../types.js';
 
+export type AuthStateCache = Map<string, Awaited<ReturnType<BrowserContext['storageState']>>>;
+
 export function resolveAuthProfile(config: TargetConfig, roleName?: string): AuthProfile | undefined {
   if (!config.auth?.enabled || !config.auth.profiles.length) {
     return undefined;
@@ -19,16 +21,30 @@ export async function createAuthenticatedContext(
   browser: Browser,
   config: TargetConfig,
   roleName?: string,
+  options?: { cache?: AuthStateCache; fresh?: boolean },
 ): Promise<BrowserContext> {
+  const profile = resolveAuthProfile(config, roleName);
+  if (!profile || !config.auth?.enabled) {
+    return browser.newContext({
+      viewport: { width: 1366, height: 768 },
+      ignoreHTTPSErrors: true,
+    });
+  }
+
+  const cacheKey = `${config.baseUrl}::${profile.role.toLowerCase()}`;
+  const cachedState = !options?.fresh ? options?.cache?.get(cacheKey) : undefined;
+  if (cachedState) {
+    return browser.newContext({
+      viewport: { width: 1366, height: 768 },
+      ignoreHTTPSErrors: true,
+      storageState: cachedState,
+    });
+  }
+
   const context = await browser.newContext({
     viewport: { width: 1366, height: 768 },
     ignoreHTTPSErrors: true,
   });
-
-  const profile = resolveAuthProfile(config, roleName);
-  if (!profile || !config.auth?.enabled) {
-    return context;
-  }
 
   const page = await context.newPage();
   const loginUrl = new URL(config.auth.loginPath, config.baseUrl).toString();
@@ -56,6 +72,15 @@ export async function createAuthenticatedContext(
     }
   } finally {
     await page.close().catch(() => undefined);
+  }
+
+  if (options?.cache && !options?.fresh) {
+    try {
+      const state = await context.storageState();
+      options.cache.set(cacheKey, state);
+    } catch {
+      // ignore cache save failure
+    }
   }
 
   return context;

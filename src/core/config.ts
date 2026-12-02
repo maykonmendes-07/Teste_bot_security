@@ -27,6 +27,7 @@ const AuthProfileSchema = z.object({
 const AuthSchema = z.object({
   enabled: z.boolean().default(true),
   loginPath: z.string().default('/login'),
+  logoutPath: z.string().optional(),
   usernameSelector: z.string().default('input[name="username"], input[name="email"]'),
   passwordSelector: z.string().default('input[type="password"]'),
   submitSelector: z.string().default('button[type="submit"], input[type="submit"]'),
@@ -40,6 +41,13 @@ const ProtectedRouteSchema = z.object({
   deniedContentIndicators: z.array(z.string()).optional(),
 });
 
+const TrafficPolicySchema = z.object({
+  maxRequestsPerSecond: z.number().positive().max(100).optional(),
+  jitterMs: z.number().int().nonnegative().max(2000).optional(),
+  backoffOn429Or503: z.boolean().optional(),
+  maxTotalRequestsPerRun: z.number().int().positive().max(10000).optional(),
+});
+
 const TargetConfigSchema = z.object({
   systemId: z.string().min(1),
   systemName: z.string().min(1),
@@ -47,7 +55,9 @@ const TargetConfigSchema = z.object({
   allowedHosts: z.array(z.string().min(1)).min(1),
   routes: z.array(z.string()).default(['/']),
   excludeRoutes: z.array(z.string()).default([]),
+  denyPatterns: z.array(z.string()).default([]),
   failOnHigh: z.boolean().optional(),
+  trafficPolicy: TrafficPolicySchema.optional(),
   auth: AuthSchema.optional(),
   bots: z
     .object({

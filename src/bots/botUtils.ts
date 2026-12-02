@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Page } from 'playwright';
-import type { BotName, Finding, Severity } from '../types.js';
+import type { BotName, Finding, Owasp2025Category, Severity } from '../types.js';
+import { isPathDenied } from '../core/guardrail.js';
 import { sanitizeText } from '../core/sanitizer.js';
 
 export function buildFinding(params: {
   bot: BotName;
   category: string;
+  owasp2025?: Owasp2025Category;
+  ruleId?: string;
+  exchangeId?: string;
   severity: Severity;
   title: string;
   technicalTitle?: string;
@@ -24,6 +28,9 @@ export function buildFinding(params: {
     fingerprint: '',
     bot: params.bot,
     category: params.category,
+    owasp2025: params.owasp2025,
+    ruleId: params.ruleId,
+    exchangeId: params.exchangeId,
     severity: params.severity,
     title: params.title,
     technicalTitle: params.technicalTitle ? sanitizeText(params.technicalTitle) : undefined,
@@ -64,7 +71,10 @@ export function isDestructiveText(text: string, denyKeywords: string[]): boolean
   return denyKeywords.some((kw) => normalized.includes(kw.toLowerCase()));
 }
 
-export function isRouteExcluded(urlStr: string, excludeRoutes: string[]): boolean {
+export function isRouteExcluded(urlStr: string, excludeRoutes: string[], denyPatterns?: string[]): boolean {
+  if (isPathDenied(urlStr, denyPatterns)) {
+    return true;
+  }
   try {
     const parsed = new URL(urlStr);
     const targetPath = parsed.pathname;
